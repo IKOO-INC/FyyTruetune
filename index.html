@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FyyTruetune — Transkripsi Musik Gratis ke Partitur & MIDI</title>
+<meta name="description" content="Ubah audio apa pun jadi partitur, piano roll, dan MIDI gratis tanpa batas. 100% di browser.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎵</text></svg>">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <!-- ===== SIDEBAR KIRI ===== -->
+  <aside id="sidebar">
+    <div class="logo-row">
+      <div class="logo"><span class="logo-icon">𝄞</span> fyy<span class="logo-accent">truetune</span></div>
+      <button class="icon-btn" id="collapseBtn" title="Sembunyikan panel">▣</button>
+    </div>
+    <button class="btn-primary big" id="newScoreBtn">＋ Buat partitur</button>
+    <nav class="side-nav">
+      <button class="nav-item" data-view="projects"><span>♫</span> Proyek</button>
+      <button class="nav-item" data-view="search"><span>⌕</span> Cari</button>
+    </nav>
+    <div class="side-section">
+      <div class="side-label">Baru dibuka</div>
+      <div id="recentList"></div>
+      <button class="link-btn" id="seeAllBtn">Lihat semua</button>
+    </div>
+    <div class="side-spacer"></div>
+    <div class="free-banner">
+      <div class="free-title">✦ Gratis selamanya</div>
+      <div class="free-sub">Tanpa bayar, tanpa batas, tanpa watermark.</div>
+    </div>
+    <button class="nav-item" id="feedbackBtn"><span>✉</span> Masukan</button>
+    <div class="user-row">
+      <div class="avatar">M</div>
+      <div class="user-meta"><div class="user-name">Muhammad</div><div class="user-mail">fyytruetune@gratis</div></div>
+      <span class="badge-free">Free</span>
+    </div>
+  </aside>
+
+  <!-- ===== PANEL TOOLS ===== -->
+  <aside id="toolPanel">
+    <div class="tool-head">
+      <button class="icon-btn" id="backBtn" title="Kembali">‹</button>
+      <div class="tool-title-wrap">
+        <input id="songTitle" value="audio [music]" spellcheck="false">
+        <button class="chip" id="instrumentChip">🎹 Instrumen ▾</button>
+      </div>
+    </div>
+    <button class="btn-primary" id="shareBtn">⇪ Bagikan</button>
+    <div class="tool-list">
+      <button class="tool-item" id="retranscribeBtn"><span>⟳</span> Transkripsi ulang</button>
+      <button class="tool-item" id="lyricsBtn"><span>✎</span> Tambah lirik</button>
+      <button class="tool-item" id="transposeBtn"><span>⇅</span> Transposisi</button>
+      <button class="tool-item" id="metronomeBtn"><span>◷</span> Metronom <span class="tool-state" id="metroState">Mati</span></button>
+      <button class="tool-item" id="loopBtn"><span>↻</span> Ulangi <span class="tool-state" id="loopState">Mati</span></button>
+    </div>
+    <div class="rating-card">
+      <div class="rating-title">Bagaimana hasilnya?</div>
+      <div class="stars" id="stars">
+        <button data-v="1">☆</button><button data-v="2">☆</button><button data-v="3">☆</button><button data-v="4">☆</button><button data-v="5">☆</button>
+      </div>
+      <div class="rating-msg" id="ratingMsg"></div>
+    </div>
+    <div class="difficulty-row">
+      <span class="diff-icon">🎹</span>
+      <span class="diff-label">Tingkat kesulitan</span>
+      <select id="difficultySel">
+        <option value="easy">Pemula</option>
+        <option value="medium">Menengah</option>
+        <option value="hard" selected>Mahir</option>
+      </select>
+    </div>
+    <div class="side-spacer"></div>
+    <div class="tool-list bottom">
+      <button class="tool-item" id="reportBtn"><span>⚑</span> Laporkan masalah</button>
+      <button class="tool-item" id="proBtn"><span>✦</span> Transkripsi profesional <span class="badge-free">Gratis</span></button>
+      <button class="tool-item" id="tourBtn"><span>✧</span> Ikuti tur halaman</button>
+    </div>
+  </aside>
+
+  <!-- ===== AREA UTAMA ===== -->
+  <main id="main">
+    <!-- Topbar -->
+    <header id="topbar">
+      <div class="mode-toggle">
+        <button class="mode-btn active" id="readMode">▤ Baca</button>
+        <button class="mode-btn" id="editMode">✎ Edit</button>
+      </div>
+      <div class="transport">
+        <button class="seg-btn active" id="scoreSrcBtn">♫ Partitur</button>
+        <button class="seg-btn" id="origSrcBtn">≋ Asli</button>
+        <button class="icon-btn" id="prevBtn" title="Ke awal">⏮</button>
+        <button class="play-btn" id="playBtn" title="Putar/Jeda">▶</button>
+        <span class="time-label" id="timeLabel">0:00 / 0:30</span>
+        <button class="icon-btn" id="speedBtn" title="Kecepatan">1×</button>
+        <button class="icon-btn" id="tunerBtn" title="Penyetel">𝄢</button>
+        <button class="chip tempo-chip" id="tempoChip">♩= <span id="tempoVal">120</span></button>
+        <button class="chip" id="keyChip">♭ <span id="keyVal">D</span></button>
+      </div>
+      <div class="top-actions">
+        <button class="icon-btn" id="downloadBtn" title="Unduh MIDI / PDF">⬇</button>
+        <button class="icon-btn" id="settingsBtn" title="Pengaturan">⚙</button>
+        <button class="annie-btn" id="annieBtn"><span class="annie-dot"></span> Annie</button>
+      </div>
+    </header>
+
+    <!-- Partitur -->
+    <section id="sheetWrap">
+      <div id="sheetScroll">
+        <div id="sheetPage">
+          <svg id="sheetSvg" viewBox="0 0 1200 340" preserveAspectRatio="xMidYMin meet"></svg>
+          <div id="lyricsLine" class="hidden"></div>
+        </div>
+      </div>
+      <div id="playheadSheet"></div>
+    </section>
+
+    <!-- Piano roll -->
+    <section id="rollWrap">
+      <div class="roll-toolbar">
+        <button class="chip" id="handFilter">● Tangan ▾</button>
+        <div class="seg">
+          <button class="seg-btn active" id="fromScoreBtn">Dari partitur</button>
+          <button class="seg-btn" id="fromRecBtn">Dari rekaman</button>
+        </div>
+        <button class="icon-btn" id="expandBtn" title="Perbesar">⤢</button>
+      </div>
+      <div id="rollScroll">
+        <div id="rollInner">
+          <canvas id="rollCanvas"></canvas>
+          <div id="chordLabels"></div>
+        </div>
+      </div>
+      <div id="playheadRoll"></div>
+    </section>
+
+    <!-- Keyboard -->
+    <section id="keyboardWrap"><div id="keyboard"></div></section>
+  </main>
+</div>
+
+<!-- ===== MODAL: Buat partitur ===== -->
+<div class="modal-backdrop hidden" id="createModal">
+  <div class="modal">
+    <button class="modal-close" data-close>✕</button>
+    <h2>Buat partitur baru</h2>
+    <p class="modal-sub">Mulai dari yang ada — semuanya gratis, diproses langsung di browser kamu.</p>
+    <div class="create-grid">
+      <label class="create-card">
+        <input type="file" id="audioFile" accept="audio/*,.mid,.midi" hidden>
+        <div class="cc-icon">⬆</div><div class="cc-title">Unggah audio / MIDI</div>
+        <div class="cc-sub">MP3, WAV, OGG, MID — drag & drop juga bisa</div>
+      </label>
+      <button class="create-card" id="demoBtn">
+        <div class="cc-icon">▶</div><div class="cc-title">Coba lagu contoh</div>
+        <div class="cc-sub">Progresi D – G – A – D – Bm seperti referensi</div>
+      </button>
+      <button class="create-card" id="micBtn">
+        <div class="cc-icon">🎙</div><div class="cc-title">Rekam via mikrofon</div>
+        <div class="cc-sub">Mainkan piano / nyanyikan, langsung ditranskripsi</div>
+      </button>
+      <button class="create-card" id="blankBtn">
+        <div class="cc-icon">✎</div><div class="cc-title">Partitur kosong</div>
+        <div class="cc-sub">Tulis not sendiri di piano roll (mode Edit)</div>
+      </button>
+    </div>
+    <div class="yt-row">
+      <input id="ytInput" placeholder="Tempel tautan YouTube / TikTok / Instagram…">
+      <button class="btn-primary" id="ytBtn">Transkripsi tautan</button>
+    </div>
+    <div class="progress-wrap hidden" id="progressWrap">
+      <div class="progress-bar"><div id="progressFill"></div></div>
+      <div class="progress-text" id="progressText">Menganalisis audio…</div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== MODAL: Unduh ===== -->
+<div class="modal-backdrop hidden" id="downloadModal">
+  <div class="modal small">
+    <button class="modal-close" data-close>✕</button>
+    <h2>Unduh hasil</h2>
+    <p class="modal-sub">Semua format gratis tanpa watermark.</p>
+    <div class="dl-list">
+      <button class="dl-item" id="dlMidi">🎹 MIDI <span>.mid — untuk DAW</span></button>
+      <button class="dl-item" id="dlPdf">📄 Partitur PDF <span>cetak dari browser</span></button>
+      <button class="dl-item" id="dlMusicXml">𝄞 MusicXML <span>.musicxml — MuseScore / Finale</span></button>
+      <button class="dl-item" id="dlJson">💾 Proyek JSON <span>simpan & buka lagi</span></button>
+      <label class="dl-item">📂 Buka proyek JSON<input type="file" id="openJson" accept=".json" hidden></label>
+    </div>
+  </div>
+</div>
+
+<!-- ===== MODAL: Pengaturan ===== -->
+<div class="modal-backdrop hidden" id="settingsModal">
+  <div class="modal small">
+    <button class="modal-close" data-close>✕</button>
+    <h2>Pengaturan</h2>
+    <label class="set-row">Volume <input type="range" id="volRange" min="0" max="100" value="80"></label>
+    <label class="set-row">Tempo (BPM) <input type="number" id="tempoInput" min="40" max="240" value="120"></label>
+    <label class="set-row">Warna tangan kanan <input type="color" id="rhColor" value="#4da3ff"></label>
+    <label class="set-row">Warna tangan kiri <input type="color" id="lhColor" value="#2ee6a8"></label>
+    <label class="set-row"><input type="checkbox" id="fingerToggle" checked> Tampilkan nomor jari</label>
+    <label class="set-row"><input type="checkbox" id="sustainToggle" checked> Pedal sustain</label>
+  </div>
+</div>
+
+<!-- ===== MODAL: Transposisi ===== -->
+<div class="modal-backdrop hidden" id="transposeModal">
+  <div class="modal small">
+    <button class="modal-close" data-close>✕</button>
+    <h2>Transposisi</h2>
+    <p class="modal-sub">Geser semua not naik/turun setengah nada.</p>
+    <div class="transpose-row">
+      <button class="btn-primary" data-shift="-2">−2</button>
+      <button class="btn-primary" data-shift="-1">−1</button>
+      <button class="btn-primary" data-shift="1">+1</button>
+      <button class="btn-primary" data-shift="2">+2</button>
+    </div>
+    <p class="modal-sub" id="transposeInfo">Kunci saat ini: D</p>
+  </div>
+</div>
+
+<!-- ===== PANEL ANNIE ===== -->
+<aside id="anniePanel" class="hidden">
+  <div class="annie-head"><span class="annie-dot"></span> Annie — asisten AI <button class="modal-close" id="annieClose">✕</button></div>
+  <div class="annie-msgs" id="annieMsgs">
+    <div class="msg ai">Halo! Aku Annie. Tanya apa saja soal partitur ini — misalnya “sederhanakan”, “transposisi ke C”, atau “jelaskan progresi akornya”.</div>
+  </div>
+  <div class="annie-input-row">
+    <input id="annieInput" placeholder="Tulis pesan untuk Annie…">
+    <button class="btn-primary" id="annieSend">➤</button>
+  </div>
+</aside>
+
+<!-- ===== TOAST ===== -->
+<div id="toast" class="hidden"></div>
+<audio id="origAudio" preload="auto"></audio>
+<script src="app.js"></script>
+</body>
+</html>
