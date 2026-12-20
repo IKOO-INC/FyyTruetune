@@ -32,6 +32,7 @@ Algoritme ini membuat hasil lebih terstruktur, tetapi tidak dapat memulihkan sum
 - Unggah MP3, WAV, OGG, WebM/audio rekaman, atau MIDI; rekam mikrofon; lagu contoh; partitur kosong.
 - Transkripsi polifonik AI lokal, sepanjang durasi audio.
 - Grand staff SVG banyak sistem/birama, piano roll, label akor, keyboard, dan playhead.
+- Piano roll hanya menggambar area yang sedang terlihat; pemutar synth menjadwalkan nada bertahap agar lagu panjang tidak memuat semua suara sekaligus.
 - Perkiraan tempo/kunci/akor, pemutaran synth, metronom, loop, speed control, edit not, transposisi, filter tangan, dan tingkat kesulitan.
 - Ekspor MIDI, MusicXML, PDF via cetak, dan JSON; proyek disimpan di localStorage.
 
