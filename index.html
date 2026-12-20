@@ -175,12 +175,13 @@
       <button class="opt-card active" data-vocal="vocal"><div class="cc-icon">🎤</div><div class="cc-title">Dengan vokal</div><div class="cc-sub">Analisis pitch vokal dan semua instrumen dalam audio</div></button>
       <button class="opt-card" data-vocal="instrument"><div class="cc-icon">🎹</div><div class="cc-title">Kurangi vokal</div><div class="cc-sub">Coba kurangi suara di tengah stereo; hasil tergantung mixing</div></button>
     </div>
-    <p class="ai-disclaimer">🧠 Spotify Basic Pitch AI memproses seluruh durasi langsung di perangkat. Audio tidak diunggah. Mode “Kurangi vokal” bukan pemisah stem profesional dan dapat mengurangi instrumen yang juga berada di tengah.</p>
+    <p class="ai-disclaimer">🧠 Model AI mendeteksi kandidat nada; setelah itu <strong>Logika Musik Fyy</strong> membersihkan duplikat/nada lemah, merapikan ritme yang dekat ke grid, melacak register untuk tangan kiri/kanan, dan memperkirakan kunci serta akor. Audio tetap diproses di perangkat. Ini bukan pemisah stem; hasil tetap draf yang sebaiknya dicek.</p>
+    <div class="engine-badge"><span>♫</span> Fyy Music Logic <span>Deteksi → bersihkan → ritme → aransemen</span></div>
     <div class="progress-wrap hidden" id="progressWrap">
       <div class="progress-bar"><div id="progressFill"></div></div>
       <div class="progress-text" id="progressText">Menganalisis audio…</div>
       <div class="steps" id="aiSteps">
-        <span data-step="0">1. Baca audio</span><span data-step="1">2. Transkripsi AI</span><span data-step="2">3. Tempo & kunci</span><span data-step="3">4. Analisis akor</span><span data-step="4">5. Aransemen piano</span>
+        <span data-step="0">1. Baca audio</span><span data-step="1">2. Deteksi AI</span><span data-step="2">3. Logika ritme</span><span data-step="3">4. Tangan & akor</span><span data-step="4">5. Partitur final</span>
       </div>
     </div>
   </div>
@@ -247,6 +248,7 @@
 <!-- ===== TOAST ===== -->
 <div id="toast" class="hidden"></div>
 <audio id="origAudio" preload="auto"></audio>
+<script src="music-engine.js"></script>
 <script src="ai-bundle.js"></script>
 <script src="app.js"></script>
 </body>

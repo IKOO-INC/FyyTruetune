@@ -1,46 +1,54 @@
 # FyyTruetune
 
-Aplikasi web gratis untuk mengubah **audio musik berdurasi penuh** menjadi not piano, grand staff, piano roll, perkiraan akor, dan file MIDI. Model AI dijalankan di browser pengguna — file audio tidak dikirim ke server.
+Aplikasi gratis untuk membuat draf notasi piano dari audio musik berdurasi penuh. Hasilnya ditampilkan sebagai grand staff dan piano roll yang bisa digulir, diedit, dan diekspor.
 
 ## Cara kerja
 
 1. Klik **Buat partitur → Unggah audio / MIDI**, lalu pilih **Dengan vokal** atau **Kurangi vokal**.
-2. Browser mendekode audio, menurunkan sample rate ke 22,050 Hz, lalu menjalankan model neural **Spotify Basic Pitch** pada audio bertahap (44 detik per potongan dengan overlap untuk menjaga batas potongan).
-3. Hasil not dari seluruh potongan digabungkan kembali dengan timestamp aslinya. Aplikasi memperkirakan tempo, kunci, akor per birama, lalu menata nada rendah/tinggi sebagai tangan kiri/kanan.
-4. Partitur penuh durasi dan piano roll bisa digulir; pengguna dapat memutar, mengedit, mengubah tempo/kunci, dan mengekspor MIDI, MusicXML, PDF (cetak), atau JSON.
+2. Audio didekode dan dianalisis di browser. Model **Spotify Basic Pitch** menghasilkan kandidat not polifonik per potongan 44 detik; potongan bertumpang tindih agar nada dekat batas tidak terpotong. Audio asli tidak dikirim ke server.
+3. **Logika Musik Fyy** (`music-engine.js`) memproses hasil: membuang deteksi duplikat/nada yang sangat lemah, menaksir grid beat, menggeser not hanya bila onset dekat dengan grid 1/16, membagi tangan kiri/kanan dengan register serta kontinuitas melodi, dan menilai kandidat akor/kunci per birama.
+4. Hasil lengkap ditampilkan di grand staff dan piano roll. Pengguna dapat mengecek/mengeditnya lalu mengunduh MIDI, MusicXML full durasi, PDF cetak, atau JSON.
+
+## Logika musik buatan Fyy
+
+Mesin di `music-engine.js` adalah algoritme deterministik buatan proyek, bukan model AI generatif. Tahapannya:
+
+- Normalisasi event dan deduplikasi pitch yang berdekatan.
+- Pembuangan event terlalu pendek/sangat lemah dan filter konservatif untuk sebagian nada harmonik yang jelas-jelas lebih lemah dari fundamentalnya.
+- Estimasi tempo dari interval onset dengan kandidat subdivision biner/triol, lalu estimasi fase grid.
+- Kuantisasi lembut: not **tidak** dipaksa ke grid jika jaraknya cukup jauh.
+- Pemisahan tangan dari register, cluster akor serentak, dan catatan gerak nada terakhir; fingering tidak dikarang otomatis.
+- Estimasi kunci berbasis profil pitch-class dan pemilihan akor per birama berdasarkan nada akor, nada bass, dan kemiripan antarbirama.
+
+Algoritme ini membuat hasil lebih terstruktur, tetapi tidak dapat memulihkan sumber instrumen yang memang saling tumpang tindih.
 
 ## Pilihan vokal
 
-- **Dengan vokal**: menganalisis campuran audio yang berisi suara dan instrumen. Model mengeluarkan nada/pitch, bukan lirik teks.
-- **Kurangi vokal**: mencoba pembatalan kanal tengah dengan selisih kiri–kanan (L−R). Ini hanya heuristik untuk audio stereo, **bukan** pemisahan stem AI; instrumen yang berada di tengah juga bisa ikut tereduksi. Pada sumber mono atau hampir mono, aplikasi kembali menganalisis campuran penuh dan memberi tahu pengguna.
+- **Dengan vokal**: AI menganalisis campuran berisi vokal dan instrumen. Model mendeteksi pitch, **bukan** kata/lirik.
+- **Kurangi vokal**: mencoba pembatalan kanal tengah dengan selisih kiri–kanan (L−R). Ini bukan pemisah stem; instrumen di tengah juga dapat tereduksi. Pada sumber mono/hampir mono, aplikasi kembali ke campuran penuh.
 
 ## Fitur
 
 - Unggah MP3, WAV, OGG, WebM/audio rekaman, atau MIDI; rekam mikrofon; lagu contoh; partitur kosong.
-- Transkripsi polifonik AI di perangkat, sepanjang durasi file.
-- Grand staff SVG dengan banyak sistem/birama, piano roll, label akor, keyboard, dan playhead tersinkron.
-- Tempo, perkiraan kunci/akor, pemutaran synth, metronom, loop, speed control, edit not, transposisi, filter tangan, dan tingkat kesulitan.
-- Ekspor MIDI, MusicXML, PDF melalui dialog cetak, dan JSON; proyek disimpan di localStorage.
+- Transkripsi polifonik AI lokal, sepanjang durasi audio.
+- Grand staff SVG banyak sistem/birama, piano roll, label akor, keyboard, dan playhead.
+- Perkiraan tempo/kunci/akor, pemutaran synth, metronom, loop, speed control, edit not, transposisi, filter tangan, dan tingkat kesulitan.
+- Ekspor MIDI, MusicXML, PDF via cetak, dan JSON; proyek disimpan di localStorage.
 
 ## Batasan yang perlu diketahui
 
-Basic Pitch adalah model transkripsi pitch polifonik umum, bukan pemisah instrumen/vokal atau pengenal lirik. Audio campuran padat, distorsi, drum, dan banyak instrumen dapat membuat not terlewat atau menghasilkan nada tambahan. Penataan tangan, tempo, kunci, dan akor adalah estimasi otomatis yang bisa diedit—bukan partitur studio yang dijamin sempurna. Untuk hasil terbaik, gunakan audio jernih dengan melodi yang terdengar jelas. Tidak ada server AI atau layanan transkripsi tautan; tautan YouTube/TikTok tidak diambil oleh aplikasi.
+Basic Pitch mendeteksi pitch polifonik, tetapi bukan pemisah instrumen/vokal atau transcriber lirik. Audio master yang padat, drum, distorsi, dan banyak instrumen bisa menyebabkan nada hilang atau nada tambahan. Pembagian tangan, tempo, kunci, dan akor dari logika sendiri adalah estimasi—bukan partitur studio yang dijamin benar. Gunakan hasil sebagai draf dan dengarkan/cek ulang sebelum dipakai. Tautan YouTube/TikTok tidak diambil oleh aplikasi.
 
-## Jalankan / build
-
-Situs ini statis dan dapat di-host di Vercel tanpa server function. Model (`model/`) dan bundle (`ai-bundle.js`) harus ikut di-deploy.
+## Jalankan dan tes
 
 ```bash
 npm install
 npm run build:ai  # rebuild bundle AI setelah mengubah ai-entry.js
 npm run check
+npm test          # unit test logika musik dengan data sintetis
 ```
 
-Untuk preview lokal, jalankan server statis yang menyajikan file dari root repo. Pastikan `/model/model.json` dan shard model dapat diakses.
-
-## Deploy ke Vercel
-
-Impor repo GitHub di Vercel sebagai **Other / static site**, tanpa build command (bundle AI sudah disertakan). Tambahkan domain `fyy-truetune.vercel.app` pada Project Settings → Domains. Jika ingin build bundle saat deploy, gunakan `npm run build:ai` sebagai build command dan root output statis `.`.
+Situs statis bisa di-host di Vercel tanpa server function. Sertakan `music-engine.js`, `ai-bundle.js`, `model/model.json`, dan shard model saat deploy.
 
 ## Lisensi AI
 

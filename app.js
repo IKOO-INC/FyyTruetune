@@ -5,6 +5,8 @@
    ============================================================ */
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
+const MUSIC = window.FyyMusic;
+if(!MUSIC) throw new Error('FyyTruetune Music Engine gagal dimuat.');
 
 /* ---------- State ---------- */
 const NOTE_NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
@@ -339,98 +341,6 @@ function makeModelSamples(buffer, mode){
   return {samples,monoUnavailable:mode==='instrument'&&!second,centerFallback:fallback};
 }
 
-/* ---------- Estimasi musikal pascatranskripsi ---------- */
-function estimateTempo(notes){
-  const raw=notes.map(n=>n.start).filter(Number.isFinite).sort((a,b)=>a-b);
-  const starts=[];
-  for(const t of raw) if(!starts.length||t-starts[starts.length-1]>0.065) starts.push(t);
-  if(starts.length<4) return 120;
-  const gaps=[];
-  for(let i=1;i<starts.length;i++){
-    const d=starts[i]-starts[i-1];
-    if(d>=0.12&&d<=2.4) gaps.push(d);
-  }
-  if(gaps.length<3) return 120;
-  const units=[0.25,0.5,0.75,1,1.5,2,3,4];
-  const candidates=new Set([0.5,0.6,0.75,1]);
-  for(const gap of gaps) for(const unit of units){
-    const beat=gap/unit;
-    if(beat>=0.32&&beat<=1.2) candidates.add(Math.round(beat*1000)/1000);
-  }
-  let bestBeat=0.5,bestScore=-Infinity;
-  for(const beat of candidates){
-    let fit=0,weight=0;
-    for(const gap of gaps){
-      let err=Infinity;
-      for(const unit of units) err=Math.min(err,Math.abs(gap-beat*unit));
-      const w=1/Math.sqrt(Math.max(0.2,gap));
-      fit+=w*Math.exp(-0.5*Math.pow(err/(0.035+beat*0.075),2));
-      weight+=w;
-    }
-    const tempo=60/beat;
-    // Weak musical prior breaks half/double-tempo ties without overriding clear onsets.
-    const score=fit/weight-0.00055*Math.abs(tempo-112);
-    if(score>bestScore){bestScore=score;bestBeat=beat;}
-  }
-  return Math.max(50,Math.min(200,Math.round((60/bestBeat)/2)*2));
-}
-function inferKey(notes){
-  const major=[6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88];
-  const minor=[6.33,2.68,3.52,5.38,2.60,3.53,2.54,4.75,3.98,2.69,3.34,3.17];
-  const hist=Array(12).fill(0);
-  notes.forEach(n=>{ const pc=((n.midi%12)+12)%12; hist[pc]+=Math.max(0.08,n.dur||0.15)*Math.max(0.25,Math.min(1.4,n.amp||0.6)); });
-  const mean=hist.reduce((a,b)=>a+b,0)/12;
-  const centered=hist.map(x=>x-mean);
-  let best={score:-Infinity,root:2,mode:'major'};
-  for(let root=0;root<12;root++) for(const [mode,profile] of [['major',major],['minor',minor]]){
-    const pm=profile.reduce((a,b)=>a+b,0)/12;
-    const p=profile.map(x=>x-pm);
-    let dot=0,aa=0,bb=0;
-    for(let i=0;i<12;i++){ const v=p[(i-root+12)%12]; dot+=centered[i]*v; aa+=centered[i]*centered[i]; bb+=v*v; }
-    const score=dot/Math.sqrt(Math.max(1e-9,aa*bb));
-    if(score>best.score) best={score,root,mode};
-  }
-  return {root:best.root,key:NOTE_NAMES[best.root],mode:best.mode};
-}
-function inferChords(notes,duration,tempo){
-  const barDur=240/tempo, bars=Math.max(1,Math.ceil(duration/barDur)), result=[];
-  const qualities=[{suffix:'',third:4,fifth:7,extra:11},{suffix:'m',third:3,fifth:7,extra:10},{suffix:'dim',third:3,fifth:6,extra:9}];
-  for(let bar=0;bar<bars;bar++){
-    const start=bar*barDur,end=Math.min(duration,start+barDur),hist=Array(12).fill(0);
-    let lowest=null,total=0;
-    for(const n of notes){
-      const overlap=Math.max(0,Math.min(end,n.start+n.dur)-Math.max(start,n.start));
-      if(overlap<=0) continue;
-      const pc=((n.midi%12)+12)%12;
-      const weight=overlap*Math.max(0.35,Math.min(1.5,n.amp||0.6))*(n.midi<58?1.18:1);
-      hist[pc]+=weight; total+=weight;
-      if(!lowest||n.midi<lowest.midi) lowest=n;
-    }
-    if(!total||!lowest) continue;
-    let best=null;
-    for(let root=0;root<12;root++) for(const q of qualities){
-      const rootW=hist[root],thirdW=hist[(root+q.third)%12],fifthW=hist[(root+q.fifth)%12],extraW=hist[(root+q.extra)%12];
-      const score=(rootW*1.16+thirdW*0.95+fifthW*0.82+extraW*0.18)/total+(lowest.midi%12===root?0.12:0);
-      if(!best||score>best.score) best={root,q,score};
-    }
-    result.push({name:NOTE_NAMES[best.root]+best.q.suffix,time:start,start,score:best.score});
-  }
-  return result;
-}
-function arrangePianoNotes(raw){
-  const byPitch=new Map();
-  raw.forEach(n=>{
-    const midi=Math.round(n.midi),start=Math.max(0,+n.start||0),dur=Math.max(0.07,+n.dur||0.1);
-    if(midi<21||midi>108||!Number.isFinite(start)) return;
-    const key=midi, list=byPitch.get(key)||[];
-    const duplicate=list.find(x=>Math.abs(x.start-start)<0.055&&Math.abs(x.dur-dur)<0.2);
-    if(duplicate){duplicate.amp=Math.max(duplicate.amp||0,n.amp||0);return;}
-    list.push({midi,start,dur,amp:n.amp||0.5,hand:midi>=60?'R':'L',finger:midi>=60?((midi%5)+1):5-(midi%5)});
-    byPitch.set(key,list);
-  });
-  return [...byPitch.values()].flat().sort((a,b)=>a.start-b.start||a.midi-b.midi);
-}
-
 async function handleAudioFile(file){
   if(!file) return;
   if(state.playing) pause();
@@ -438,15 +348,16 @@ async function handleAudioFile(file){
   showProgress(true,0.02,'Membuka file…',0);
   try{
     const ab=await file.arrayBuffer();
-    let duration=0;
+    let duration=0, musicReport=null;
     if(/\.(mid|midi)$/i.test(file.name)){
       const parsed=parseMidi(ab);
-      state.notes=arrangePianoNotes(parsed.notes);
+      const analysis=MUSIC.analyze(parsed.notes,parsed.duration,parsed.tempo);
+      musicReport=analysis;
+      state.notes=analysis.notes;
       state.duration=parsed.duration;
-      state.tempo=parsed.tempo||estimateTempo(state.notes);
-      const midiTonal=inferKey(state.notes);
-      state.key=midiTonal.key; state.keyRoot=midiTonal.root; state.keyMode=midiTonal.mode;
-      state.chords=parsed.chords.length?parsed.chords:inferChords(state.notes,state.duration,state.tempo);
+      state.tempo=parsed.tempo||analysis.tempo;
+      state.key=analysis.key.key; state.keyRoot=analysis.key.root; state.keyMode=analysis.key.mode;
+      state.chords=parsed.chords.length?parsed.chords:analysis.chords;
       state.audioBuffer=null;
       if(state.audioURL) URL.revokeObjectURL(state.audioURL);
       state.audioURL=null;
@@ -470,17 +381,16 @@ async function handleAudioFile(file){
       const raw=await window.FyyAI.transcribe(prepared.samples,p=>{
         showProgress(true,0.16+p*0.58,`Transkripsi AI seluruh lagu… ${Math.round(p*100)}%`,1);
       });
-      const arranged=arrangePianoNotes(raw);
       state.duration=duration;
-      showProgress(true,0.78,'Mengestimasi tempo dan kunci…',2);
-      state.tempo=estimateTempo(arranged);
-      const tonal=inferKey(arranged);
-      state.key=tonal.key; state.keyRoot=tonal.root; state.keyMode=tonal.mode;
-      showProgress(true,0.87,'Menganalisis akor di setiap birama…',3);
-      const chords=inferChords(arranged,state.duration,state.tempo);
-      showProgress(true,0.95,'Menyusun aransemen piano dan partitur…',4);
-      state.notes=arranged;
-      state.chords=chords;
+      showProgress(true,0.78,'Logika musik Fyy: membersihkan dan merapikan not…',2);
+      await new Promise(resolve=>setTimeout(resolve,0));
+      const analysis=MUSIC.analyze(raw,duration);
+      musicReport=analysis;
+      state.tempo=analysis.tempo;
+      state.key=analysis.key.key; state.keyRoot=analysis.key.root; state.keyMode=analysis.key.mode;
+      state.notes=analysis.notes;
+      state.chords=analysis.chords;
+      showProgress(true,0.95,`Logika musik selesai: ${analysis.stats.cleaned} not bersih, tempo ${analysis.tempo} BPM…`,4);
     }
     state.title=file.name.replace(/\.[^.]+$/,'')||'Audio baru';
     $('#songTitle').value=state.title;
@@ -489,7 +399,9 @@ async function handleAudioFile(file){
     sortNotes(); refreshAll(); addProject();
     showProgress(true,1,'Selesai — partitur mencakup '+fmtTime(state.duration)+' audio.',5);
     setTimeout(()=>{showProgress(false);closeModals();},900);
-    toast(`Selesai: ${state.notes.length.toLocaleString('id-ID')} not · ${fmtTime(state.duration)} · ${state.tempo} BPM`);
+    const removed=musicReport?Math.max(0,musicReport.stats.input-musicReport.stats.cleaned):0;
+    const rhythm=musicReport?.beat?.confidence>=0.68?'ritme cukup stabil':'ritme perlu dicek';
+    toast(`Selesai: ${state.notes.length.toLocaleString('id-ID')} not · ${fmtTime(state.duration)} · ${state.tempo} BPM · ${removed} deteksi lemah/duplikat disaring · ${rhythm}`);
   }catch(error){
     console.error('FyyTruetune transcription error:',error);
     showProgress(true,0,`Gagal: ${error.message||'format audio tidak didukung'}`,0);

@@ -5,7 +5,8 @@
   "description": "Free in-browser music transcription to full-length piano score and MIDI",
   "scripts": {
     "build:ai": "esbuild ai-entry.js --bundle --minify --format=iife --outfile=ai-bundle.js",
-    "check": "node --check app.js && node --check ai-entry.js"
+    "check": "node --check app.js && node --check ai-entry.js && node --check music-engine.js",
+    "test": "node --test"
   },
   "dependencies": {
     "@spotify/basic-pitch": "1.0.1",
