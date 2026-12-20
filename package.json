@@ -1,0 +1,17 @@
+{
+  "name": "fyytruetune",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Free in-browser music transcription to full-length piano score and MIDI",
+  "scripts": {
+    "build:ai": "esbuild ai-entry.js --bundle --minify --format=iife --outfile=ai-bundle.js",
+    "check": "node --check app.js && node --check ai-entry.js"
+  },
+  "dependencies": {
+    "@spotify/basic-pitch": "1.0.1",
+    "@tensorflow/tfjs": "3.21.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.24.0"
+  }
+}

@@ -167,12 +167,21 @@
       </button>
     </div>
     <div class="yt-row">
-      <input id="ytInput" placeholder="Tempel tautan YouTube / TikTok / Instagram…">
-      <button class="btn-primary" id="ytBtn">Transkripsi tautan</button>
+      <input id="ytInput" placeholder="Tautan streaming tidak diproses langsung — unggah file audio…">
+      <button class="btn-primary" id="ytBtn">Info tautan</button>
     </div>
+    <h3 class="opt-title">Bagian yang ingin ditranskripsikan</h3>
+    <div class="opt-row" id="vocalOpts">
+      <button class="opt-card active" data-vocal="vocal"><div class="cc-icon">🎤</div><div class="cc-title">Dengan vokal</div><div class="cc-sub">Analisis pitch vokal dan semua instrumen dalam audio</div></button>
+      <button class="opt-card" data-vocal="instrument"><div class="cc-icon">🎹</div><div class="cc-title">Kurangi vokal</div><div class="cc-sub">Coba kurangi suara di tengah stereo; hasil tergantung mixing</div></button>
+    </div>
+    <p class="ai-disclaimer">🧠 Spotify Basic Pitch AI memproses seluruh durasi langsung di perangkat. Audio tidak diunggah. Mode “Kurangi vokal” bukan pemisah stem profesional dan dapat mengurangi instrumen yang juga berada di tengah.</p>
     <div class="progress-wrap hidden" id="progressWrap">
       <div class="progress-bar"><div id="progressFill"></div></div>
       <div class="progress-text" id="progressText">Menganalisis audio…</div>
+      <div class="steps" id="aiSteps">
+        <span data-step="0">1. Baca audio</span><span data-step="1">2. Transkripsi AI</span><span data-step="2">3. Tempo & kunci</span><span data-step="3">4. Analisis akor</span><span data-step="4">5. Aransemen piano</span>
+      </div>
     </div>
   </div>
 </div>
@@ -238,6 +247,7 @@
 <!-- ===== TOAST ===== -->
 <div id="toast" class="hidden"></div>
 <audio id="origAudio" preload="auto"></audio>
+<script src="ai-bundle.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

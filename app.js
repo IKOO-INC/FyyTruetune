@@ -13,8 +13,9 @@ const state = {
   title: 'audio [music]',
   notes: [],            // {midi, start(sec), dur(sec), hand:'L'|'R', finger}
   chords: [],           // {name, time}
-  tempo: 120, key: 'D', keyRoot: 2,
+  tempo: 120, key: 'D', keyRoot: 2, keyMode: 'major',
   duration: 30, playing: false, playStartCtx: 0, playOffset: 0,
+  vocalMode: 'vocal',
   speed: 1, volume: 0.8, editMode: false, source: 'score',
   handFilter: 'both', difficulty: 'hard', lyrics: '',
   audioBuffer: null, audioURL: null, metronome: false, loop: false,
@@ -22,19 +23,28 @@ const state = {
   selected: null, projects: JSON.parse(localStorage.getItem('fyy_projects') || '[]'),
 };
 let actx = null, masterGain = null, scheduled = [], rafId = null, metroTimer = null;
-const PX_PER_SEC = 46, ROLL_TOP = 36, ROW_H = 15, MIN_MIDI = 36, MAX_MIDI = 96;
+const PX_PER_SEC = 46, ROLL_TOP = 36, ROW_H = 15, MIN_MIDI = 21, MAX_MIDI = 108;
 
 function ctx(){ if(!actx){ actx = new (window.AudioContext||window.webkitAudioContext)(); masterGain = actx.createGain(); masterGain.gain.value = state.volume; masterGain.connect(actx.destination);} if(actx.state==='suspended') actx.resume(); return actx; }
 function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.remove('hidden'); clearTimeout(t._h); t._h=setTimeout(()=>t.classList.add('hidden'),2600); }
 function fmtTime(s){ s=Math.max(0,Math.floor(s)); return Math.floor(s/60)+':'+String(s%60).padStart(2,'0'); }
 function midiName(m){ return NOTE_NAMES[((m%12)+12)%12] + (Math.floor(m/12)-1); }
-function saveProjects(){ localStorage.setItem('fyy_projects', JSON.stringify(state.projects.slice(0,20))); renderRecent(); }
-function addProject(){ const p={title:state.title, notes:state.notes, chords:state.chords, tempo:state.tempo, key:state.key, duration:state.duration, ts:Date.now()}; state.projects = [p, ...state.projects.filter(x=>x.title!==p.title)]; saveProjects(); }
+function saveProjects(){
+  try{ localStorage.setItem('fyy_projects', JSON.stringify(state.projects.slice(0,20))); }
+  catch(e){
+    try{ state.projects=state.projects.slice(0,3); localStorage.setItem('fyy_projects',JSON.stringify(state.projects)); toast('Penyimpanan penuh; hanya proyek terbaru yang disimpan.'); }
+    catch(err){ toast('Proyek tetap terbuka, tetapi browser tidak dapat menyimpannya.'); }
+  }
+  renderRecent();
+}
+function addProject(){ const p={title:state.title, notes:state.notes, chords:state.chords, tempo:state.tempo, key:state.key, keyMode:state.keyMode, duration:state.duration, ts:Date.now()}; state.projects = [p, ...state.projects.filter(x=>x.title!==p.title)]; saveProjects(); }
 
 /* ---------- Lagu contoh (D–G–A–D–Bm, mirip referensi) ---------- */
 function loadDemo(){
+  if(state.audioURL) URL.revokeObjectURL(state.audioURL);
+  state.audioURL=null; state.audioBuffer=null; $('#origAudio').removeAttribute('src');
   state.title='audio [music]'; $('#songTitle').value=state.title;
-  state.tempo=120; state.key='D'; state.keyRoot=2; state.duration=30; state.lyrics='';
+  state.tempo=120; state.key='D'; state.keyRoot=2; state.keyMode='major'; state.duration=30; state.lyrics='';
   const beat=60/state.tempo, bar=beat*4;
   const prog=[{c:'D',r:62,bass:50},{c:'G',r:67,bass:43},{c:'A',r:69,bass:45},{c:'D',r:62,bass:50},{c:'Bm',r:59,bass:47},{c:'G',r:67,bass:43}];
   state.notes=[]; state.chords=[];
@@ -104,47 +114,88 @@ function drawRoll(){
 }
 function roundRect(g,x,y,w,h,r){ g.beginPath(); g.moveTo(x+r,y); g.arcTo(x+w,y,x+w,y+h,r); g.arcTo(x+w,y+h,x,y+h,r); g.arcTo(x,y+h,x,y,r); g.arcTo(x,y,x+w,y,r); g.closePath(); }
 
-/* ---------- Render: Partitur (SVG) ---------- */
+/* ---------- Render: Partitur panjang (grand staff SVG, semua birama) ---------- */
+const SHEET_METRICS={width:1200,x0:78,x1:1174,barsPerSystem:4,systemHeight:154};
+function diatonicPitch(midi){
+  const pc=((midi%12)+12)%12, octave=Math.floor(midi/12)-1;
+  const map=[['C',0],['C',0],['D',1],['D',1],['E',2],['F',3],['F',3],['G',4],['G',4],['A',5],['A',5],['B',6]][pc];
+  return {letter:map[0],step:octave*7+map[1],accidental:([1,3,6,8,10].includes(pc)?'♯':'')};
+}
+function staffNoteY(midi,hand,systemTop){
+  const p=diatonicPitch(midi);
+  const bottom=hand==='R'?systemTop+70:systemTop+126;
+  const reference=hand==='R'?30:18; // treble E4 / bass G2
+  return {y:bottom-(p.step-reference)*4.5,accidental:p.accidental};
+}
 function drawSheet(){
-  const svg=$('#sheetSvg'); const W=1200, top=70, gap=110;
-  const notes=visibleNotes();
+  const svg=$('#sheetSvg');
+  const W=SHEET_METRICS.width, x0=SHEET_METRICS.x0, x1=SHEET_METRICS.x1;
   const beat=60/state.tempo, barDur=beat*4;
   const bars=Math.max(1,Math.ceil(state.duration/barDur));
-  const perBar=Math.ceil(bars/2);
-  let s=`<rect width="${W}" height="340" fill="#f4f1ea"/>`;
-  const staffY=(row)=> top+row*gap;
-  const x0=70, x1=1170, bw=(x1-x0)/perBar;
-  const midiToY=(m,base)=> base - (m-60)*3.2;
-  for(let row=0;row<2;row++){
-    const base=staffY(row);
-    for(let i=0;i<5;i++){ s+=`<line x1="${x0}" y1="${base+i*9}" x2="${x1}" y2="${base+i*9}" stroke="#222" stroke-width="1"/>`; }
-    s+=`<text x="${x0-34}" y="${base+30}" font-size="44" fill="#111">${row===0?'𝄞':'𝄢'}</text>`;
-    s+=`<text x="${x0-30}" y="${base-14}" font-size="12" fill="#111">${row===0?'♯♯':'♯♯'}</text>`;
-    for(let b=0;b<perBar;b++){ const bx=x0+b*bw; s+=`<line x1="${bx}" y1="${base}" x2="${bx}" y2="${base+36}" stroke="#333" stroke-width="1"/>`; }
-    s+=`<line x1="${x1}" y1="${base}" x2="${x1}" y2="${base+36}" stroke="#111" stroke-width="2.5"/>`;
+  const perSystem=SHEET_METRICS.barsPerSystem;
+  const systems=Math.ceil(bars/perSystem);
+  const systemH=SHEET_METRICS.systemHeight;
+  const H=Math.max(systemH,systems*systemH+12);
+  const bw=(x1-x0)/perSystem;
+  let s=`<rect width="${W}" height="${H}" fill="#f4f1ea"/>`;
+  const notes=visibleNotes();
+  for(let sys=0;sys<systems;sys++){
+    const top=sys*systemH, trebleTop=top+34, bassTop=top+90;
+    const trebleBottom=trebleTop+36, bassBottom=bassTop+36;
+    const firstBar=sys*perSystem;
+    s+=`<text x="${x0}" y="${top+17}" font-size="12" font-weight="600" fill="#333">♩ = ${state.tempo} · ${state.key}${state.keyMode==='minor'?' minor':' major'}</text>`;
+    for(const [staffTop,staffBottom,clef] of [[trebleTop,trebleBottom,'𝄞'],[bassTop,bassBottom,'𝄢']]){
+      for(let line=0;line<5;line++){
+        const y=staffTop+line*9;
+        s+=`<line x1="${x0}" y1="${y}" x2="${x1}" y2="${y}" stroke="#272727" stroke-width="1"/>`;
+      }
+      s+=`<text x="${x0-37}" y="${staffBottom-2}" font-size="42" fill="#111">${clef}</text>`;
+    }
+    for(let local=0;local<=perSystem;local++){
+      const barIndex=firstBar+local;
+      if(barIndex>bars) continue;
+      const x=x0+local*bw;
+      const last=(local===perSystem || barIndex===bars);
+      s+=`<line x1="${x}" y1="${trebleTop}" x2="${x}" y2="${bassBottom}" stroke="#333" stroke-width="${last?'1.8':'1'}"/>`;
+      if(!last){
+        s+=`<text x="${x+4}" y="${top+29}" font-size="10" fill="#555">${barIndex+1}</text>`;
+      }
+    }
+    for(let bar=firstBar;bar<Math.min(firstBar+perSystem,bars);bar++){
+      const barX=x0+(bar-firstBar)*bw;
+      const chord=state.chords.find(c=>Math.floor((c.start??c.time??0)/barDur)===bar);
+      if(chord) s+=`<text x="${barX+9}" y="${trebleTop-5}" font-size="14" font-weight="700" fill="#111">${chord.name}</text>`;
+    }
+    notes.forEach(n=>{
+      const bar=Math.floor(n.start/barDur);
+      if(bar<firstBar||bar>=firstBar+perSystem) return;
+      const hand=n.hand==='L'?'L':'R';
+      const inBar=((n.start%barDur)+barDur)%barDur;
+      const x=x0+(bar-firstBar)*bw+(inBar/barDur)*bw+7;
+      const p=staffNoteY(n.midi,hand,top);
+      const y=p.y;
+      // Ledger line for notes outside each staff.
+      const staffTop=hand==='R'?trebleTop:bassTop;
+      const staffBottom=hand==='R'?trebleBottom:bassBottom;
+      for(let ly=staffBottom+9;ly<=y+1;ly+=9) s+=`<line x1="${x-9}" y1="${ly}" x2="${x+9}" y2="${ly}" stroke="#222" stroke-width="1"/>`;
+      for(let ly=staffTop-9;ly>=y-1;ly-=9) s+=`<line x1="${x-9}" y1="${ly}" x2="${x+9}" y2="${ly}" stroke="#222" stroke-width="1"/>`;
+      if(p.accidental) s+=`<text x="${x-12}" y="${y+4}" font-size="13" fill="#111">${p.accidental}</text>`;
+      const stemUp=hand==='R';
+      const stemX=x+(stemUp?5:-5), stemEnd=y+(stemUp?-27:27);
+      s+=`<ellipse cx="${x}" cy="${y}" rx="5.8" ry="4.3" fill="#111" transform="rotate(-18 ${x} ${y})"/>`;
+      s+=`<line x1="${stemX}" y1="${y}" x2="${stemX}" y2="${stemEnd}" stroke="#111" stroke-width="1.4"/>`;
+      if(n.dur>beat*0.72){
+        const flagEnd=stemX+(stemUp?10:-10);
+        s+=`<path d="M ${stemX} ${stemEnd} q ${stemUp?12:-12} 3 ${stemUp?7:-7} 10" fill="none" stroke="#111" stroke-width="1.3"/>`;
+      }
+      if(state.fingers&&n.finger) s+=`<text x="${x-3}" y="${y+(stemUp?15:-9)}" font-size="8" fill="#0e9f7a" font-weight="700">${n.finger}</text>`;
+    });
   }
-  // label akor + tempo
-  s+=`<text x="${x0}" y="${top-34}" font-size="15" font-weight="bold" fill="#111">♩= ${state.tempo}</text>`;
-  state.chords.forEach(c=>{
-    const bar=Math.floor(c.time/barDur), row=bar<perBar?0:1, b=bar%perBar;
-    s+=`<text x="${x0+b*bw+8}" y="${staffY(row)-10}" font-size="14" font-weight="bold" fill="#111">${c.name}</text>`;
-  });
-  // nomor birama
-  for(let b=0;b<bars;b++){ const row=b<perBar?0:1, bb=b%perBar; s+=`<text x="${x0+bb*bw+4}" y="${staffY(row)-24}" font-size="10" fill="#555">${b+1}</text>`; }
-  // not (treble = R, bass = L)
-  notes.forEach(n=>{
-    const bar=Math.floor(n.start/barDur), row=n.hand==='R'?0:1, b=bar%perBar;
-    const x=x0+b*bw+((n.start%barDur)/barDur)*bw+8;
-    const base=staffY(row)+(row===0?18:18);
-    const y=midiToY(n.midi,base)+(n.hand==='L'?26:0);
-    const stemY=y-26;
-    s+=`<ellipse cx="${x}" cy="${y}" rx="6" ry="4.4" fill="#111" transform="rotate(-18 ${x} ${y})"/>`;
-    s+=`<line x1="${x+5.5}" y1="${y}" x2="${x+5.5}" y2="${stemY}" stroke="#111" stroke-width="1.4"/>`;
-    if(n.dur>beat*0.75) s+=`<line x1="${x+5.5}" y1="${stemY}" x2="${x+16}" y2="${stemY}" stroke="#111" stroke-width="1.4"/>`;
-    if(state.fingers&&n.finger) s+=`<text x="${x-3}" y="${y+16}" font-size="9" fill="#0e9f7a" font-weight="bold">${n.finger}</text>`;
-  });
-  // garis playhead di partitur
+  svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  svg.setAttribute('height',H);
+  svg.setAttribute('width',W);
   svg.innerHTML=s;
+  $('#sheetPage').style.height=H+'px';
 }
 
 /* ---------- Render: Keyboard ---------- */
@@ -213,78 +264,249 @@ function startMetronome(){
   const beat=60/state.tempo/state.speed; let b=0;
   state.metroTimer=setInterval(()=>{ playNote(b%4===0?88:76,0.05,0,0.25); b++; }, beat*1000);
 }
+function updateSheetPlayhead(t){
+  const p=$('#playheadSheet'), scroll=$('#sheetScroll');
+  const {x0,x1,barsPerSystem,systemHeight}=SHEET_METRICS;
+  const barDur=240/state.tempo, bar=Math.max(0,Math.floor(t/barDur));
+  const within=((t%barDur)+barDur)%barDur;
+  const bw=(x1-x0)/barsPerSystem;
+  const x=x0+(bar%barsPerSystem+within/barDur)*bw;
+  const y=Math.floor(bar/barsPerSystem)*systemHeight+34;
+  p.style.left=(x-scroll.scrollLeft)+'px';
+  p.style.top=(y-scroll.scrollTop)+'px';
+  p.style.height='92px';
+}
 function tick(){
   if(!state.playing) return;
   const t=currentTime();
-  if(t>=state.duration){ if(state.loop){ state.playOffset=0; pause(); play(); } else { pause(); state.playOffset=0; updateTime(); } return; }
+  if(t>=state.duration){ if(state.loop){ state.playOffset=0; pause(); play(); } else { pause(); state.playOffset=0; updateTime(); updateSheetPlayhead(0); } return; }
   updateTime();
   const active=new Set(scheduled.filter(s=>t>=s.start&&t<=s.end).map(s=>s.midi));
   highlightKeys(active);
   $('#playheadRoll').style.left=(t*PX_PER_SEC)+'px';
-  const sheetW=$('#sheetPage').clientWidth||1200;
-  $('#playheadSheet').style.left=(70+(t/state.duration)*(sheetW-140))+'px';
+  updateSheetPlayhead(t);
   rafId=requestAnimationFrame(tick);
 }
 function updateTime(){ $('#timeLabel').textContent=fmtTime(currentTime())+' / '+fmtTime(state.duration); }
-function refreshAll(){ drawRoll(); drawSheet(); updateTime(); $('#tempoVal').textContent=state.tempo; $('#keyVal').textContent=state.key; $('#transposeInfo').textContent='Kunci saat ini: '+state.key; }
+function refreshAll(){ drawRoll(); drawSheet(); updateTime(); $('#playheadRoll').style.left=(state.playOffset*PX_PER_SEC)+'px'; updateSheetPlayhead(state.playOffset); $('#tempoVal').textContent=state.tempo; $('#keyVal').textContent=state.key+(state.keyMode==='minor'?'m':''); $('#tempoInput').value=state.tempo; $('#transposeInfo').textContent='Kunci saat ini: '+state.key+(state.keyMode==='minor'?' minor':' major'); }
 
-/* ---------- Analisis audio -> not (pitch detection) ---------- */
-function analyzeBuffer(buf, onProgress){
-  return new Promise(resolve=>{
-    const sr=buf.sampleRate, ch=buf.getChannelData(0);
-    const win=Math.floor(sr*0.09), hop=Math.floor(sr*0.045);
-    const notes=[]; let prev=null, prevStart=0;
-    const total=Math.floor((ch.length-win)/hop);
-    for(let i=0;i<total;i++){
-      const off=i*hop; let energy=0;
-      for(let j=0;j<win;j+=4) energy+=ch[off+j]*ch[off+j];
-      energy=Math.sqrt(energy/(win/4));
-      let midi=null;
-      if(energy>0.02){
-        // autokorelasi sederhana
-        let best=0,bestLag=0;
-        const minLag=Math.floor(sr/800), maxLag=Math.floor(sr/80);
-        for(let lag=minLag;lag<maxLag;lag++){
-          let sum=0; for(let j=0;j<win-lag;j+=2) sum+=ch[off+j]*ch[off+j+lag];
-          if(sum>best){best=sum;bestLag=lag;}
-        }
-        if(bestLag>0){ const f=sr/bestLag; midi=Math.round(69+12*Math.log2(f/440)); if(midi<36||midi>96) midi=null; }
-      }
-      const t=off/sr;
-      if(midi!==prev){
-        if(prev!==null) notes.push({midi:prev,start:prevStart,dur:Math.max(0.09,t-prevStart),hand:prev>=60?'R':'L',finger:prev>=60?3:5});
-        prev=midi; prevStart=t;
-      }
-      if(i%40===0 && onProgress) onProgress(i/total);
+/* ---------- Siapkan audio untuk AI ---------- */
+function makeModelSamples(buffer, mode){
+  const channels=buffer.numberOfChannels, length=buffer.length;
+  const channelData=Array.from({length:channels},(_,c)=>buffer.getChannelData(c));
+  const first=channelData[0], second=channels>1?channelData[1]:null;
+  const mono=new Float32Array(length);
+  let mixEnergy=0, sideEnergy=0, usedSide=false;
+  for(let i=0;i<length;i++){
+    let mixed=0;
+    if(mode==='instrument'&&second){
+      const side=first[i]-second[i];
+      const mid=(first[i]+second[i])*0.5;
+      mono[i]=side*0.5;
+      sideEnergy+=side*side;
+      mixEnergy+=mid*mid;
+      usedSide=true;
+    }else{
+      for(let c=0;c<channels;c++) mixed+=channelData[c][i];
+      mono[i]=mixed/channels;
     }
-    if(prev!==null) notes.push({midi:prev,start:prevStart,dur:0.2,hand:prev>=60?'R':'L',finger:prev>=60?3:5});
-    // deteksi akor kasar tiap 2 detik dari nada terbawah
-    const chords=[]; const roots={0:'C',2:'D',4:'E',5:'F',7:'G',9:'A',11:'B'};
-    for(let t=0;t<buf.duration;t+=2){
-      const low=notes.filter(n=>n.start>=t&&n.start<t+2).sort((a,b)=>a.midi-b.midi)[0];
-      if(low) chords.push({name:roots[low.midi%12]||'C',time:t});
+  }
+  let fallback=false;
+  if(usedSide){
+    const sideRms=Math.sqrt(sideEnergy/length), midRms=Math.sqrt(mixEnergy/length);
+    if(sideRms<Math.max(0.0001,midRms*0.06)){
+      // Mono-compatible/center-heavy mix: cancellation would remove almost all music.
+      for(let i=0;i<length;i++) mono[i]=(first[i]+second[i])*0.5;
+      fallback=true;
     }
-    resolve({notes:notes.filter(n=>n.dur>0.08), chords, duration:buf.duration});
-  });
+  }
+  const targetLength=Math.max(1,Math.round(buffer.duration*22050));
+  const samples=new Float32Array(targetLength);
+  const ratio=buffer.sampleRate/22050;
+  let peak=0;
+  for(let i=0;i<targetLength;i++){
+    const pos=i*ratio, left=Math.floor(pos), frac=pos-left;
+    const a=mono[Math.min(left,length-1)]||0;
+    const b=mono[Math.min(left+1,length-1)]||0;
+    const value=a+(b-a)*frac;
+    samples[i]=value;
+    peak=Math.max(peak,Math.abs(value));
+  }
+  if(peak>0.00001){
+    const gain=Math.min(8,0.92/peak);
+    for(let i=0;i<samples.length;i++) samples[i]*=gain;
+  }
+  return {samples,monoUnavailable:mode==='instrument'&&!second,centerFallback:fallback};
 }
+
+/* ---------- Estimasi musikal pascatranskripsi ---------- */
+function estimateTempo(notes){
+  const raw=notes.map(n=>n.start).filter(Number.isFinite).sort((a,b)=>a-b);
+  const starts=[];
+  for(const t of raw) if(!starts.length||t-starts[starts.length-1]>0.065) starts.push(t);
+  if(starts.length<4) return 120;
+  const gaps=[];
+  for(let i=1;i<starts.length;i++){
+    const d=starts[i]-starts[i-1];
+    if(d>=0.12&&d<=2.4) gaps.push(d);
+  }
+  if(gaps.length<3) return 120;
+  const units=[0.25,0.5,0.75,1,1.5,2,3,4];
+  const candidates=new Set([0.5,0.6,0.75,1]);
+  for(const gap of gaps) for(const unit of units){
+    const beat=gap/unit;
+    if(beat>=0.32&&beat<=1.2) candidates.add(Math.round(beat*1000)/1000);
+  }
+  let bestBeat=0.5,bestScore=-Infinity;
+  for(const beat of candidates){
+    let fit=0,weight=0;
+    for(const gap of gaps){
+      let err=Infinity;
+      for(const unit of units) err=Math.min(err,Math.abs(gap-beat*unit));
+      const w=1/Math.sqrt(Math.max(0.2,gap));
+      fit+=w*Math.exp(-0.5*Math.pow(err/(0.035+beat*0.075),2));
+      weight+=w;
+    }
+    const tempo=60/beat;
+    // Weak musical prior breaks half/double-tempo ties without overriding clear onsets.
+    const score=fit/weight-0.00055*Math.abs(tempo-112);
+    if(score>bestScore){bestScore=score;bestBeat=beat;}
+  }
+  return Math.max(50,Math.min(200,Math.round((60/bestBeat)/2)*2));
+}
+function inferKey(notes){
+  const major=[6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88];
+  const minor=[6.33,2.68,3.52,5.38,2.60,3.53,2.54,4.75,3.98,2.69,3.34,3.17];
+  const hist=Array(12).fill(0);
+  notes.forEach(n=>{ const pc=((n.midi%12)+12)%12; hist[pc]+=Math.max(0.08,n.dur||0.15)*Math.max(0.25,Math.min(1.4,n.amp||0.6)); });
+  const mean=hist.reduce((a,b)=>a+b,0)/12;
+  const centered=hist.map(x=>x-mean);
+  let best={score:-Infinity,root:2,mode:'major'};
+  for(let root=0;root<12;root++) for(const [mode,profile] of [['major',major],['minor',minor]]){
+    const pm=profile.reduce((a,b)=>a+b,0)/12;
+    const p=profile.map(x=>x-pm);
+    let dot=0,aa=0,bb=0;
+    for(let i=0;i<12;i++){ const v=p[(i-root+12)%12]; dot+=centered[i]*v; aa+=centered[i]*centered[i]; bb+=v*v; }
+    const score=dot/Math.sqrt(Math.max(1e-9,aa*bb));
+    if(score>best.score) best={score,root,mode};
+  }
+  return {root:best.root,key:NOTE_NAMES[best.root],mode:best.mode};
+}
+function inferChords(notes,duration,tempo){
+  const barDur=240/tempo, bars=Math.max(1,Math.ceil(duration/barDur)), result=[];
+  const qualities=[{suffix:'',third:4,fifth:7,extra:11},{suffix:'m',third:3,fifth:7,extra:10},{suffix:'dim',third:3,fifth:6,extra:9}];
+  for(let bar=0;bar<bars;bar++){
+    const start=bar*barDur,end=Math.min(duration,start+barDur),hist=Array(12).fill(0);
+    let lowest=null,total=0;
+    for(const n of notes){
+      const overlap=Math.max(0,Math.min(end,n.start+n.dur)-Math.max(start,n.start));
+      if(overlap<=0) continue;
+      const pc=((n.midi%12)+12)%12;
+      const weight=overlap*Math.max(0.35,Math.min(1.5,n.amp||0.6))*(n.midi<58?1.18:1);
+      hist[pc]+=weight; total+=weight;
+      if(!lowest||n.midi<lowest.midi) lowest=n;
+    }
+    if(!total||!lowest) continue;
+    let best=null;
+    for(let root=0;root<12;root++) for(const q of qualities){
+      const rootW=hist[root],thirdW=hist[(root+q.third)%12],fifthW=hist[(root+q.fifth)%12],extraW=hist[(root+q.extra)%12];
+      const score=(rootW*1.16+thirdW*0.95+fifthW*0.82+extraW*0.18)/total+(lowest.midi%12===root?0.12:0);
+      if(!best||score>best.score) best={root,q,score};
+    }
+    result.push({name:NOTE_NAMES[best.root]+best.q.suffix,time:start,start,score:best.score});
+  }
+  return result;
+}
+function arrangePianoNotes(raw){
+  const byPitch=new Map();
+  raw.forEach(n=>{
+    const midi=Math.round(n.midi),start=Math.max(0,+n.start||0),dur=Math.max(0.07,+n.dur||0.1);
+    if(midi<21||midi>108||!Number.isFinite(start)) return;
+    const key=midi, list=byPitch.get(key)||[];
+    const duplicate=list.find(x=>Math.abs(x.start-start)<0.055&&Math.abs(x.dur-dur)<0.2);
+    if(duplicate){duplicate.amp=Math.max(duplicate.amp||0,n.amp||0);return;}
+    list.push({midi,start,dur,amp:n.amp||0.5,hand:midi>=60?'R':'L',finger:midi>=60?((midi%5)+1):5-(midi%5)});
+    byPitch.set(key,list);
+  });
+  return [...byPitch.values()].flat().sort((a,b)=>a.start-b.start||a.midi-b.midi);
+}
+
 async function handleAudioFile(file){
-  showProgress(true,0,'Membaca file…');
+  if(!file) return;
+  if(state.playing) pause();
+  state.playOffset=0;
+  showProgress(true,0.02,'Membuka file…',0);
   try{
     const ab=await file.arrayBuffer();
-    if(/\.(mid|midi)$/i.test(file.name)){ const r=parseMidi(ab); state.notes=r.notes; state.chords=r.chords; state.duration=r.duration; }
-    else{
-      const c=ctx(); const buf=await c.decodeAudioData(ab);
-      state.audioBuffer=buf; state.audioURL=URL.createObjectURL(file); $('#origAudio').src=state.audioURL;
-      showProgress(true,0.1,'Menganalisis nada…');
-      const r=await analyzeBuffer(buf,p=>showProgress(true,0.1+p*0.85,'Menganalisis nada… '+Math.round(p*100)+'%'));
-      state.notes=r.notes; state.chords=r.chords; state.duration=r.duration;
+    let duration=0;
+    if(/\.(mid|midi)$/i.test(file.name)){
+      const parsed=parseMidi(ab);
+      state.notes=arrangePianoNotes(parsed.notes);
+      state.duration=parsed.duration;
+      state.tempo=parsed.tempo||estimateTempo(state.notes);
+      const midiTonal=inferKey(state.notes);
+      state.key=midiTonal.key; state.keyRoot=midiTonal.root; state.keyMode=midiTonal.mode;
+      state.chords=parsed.chords.length?parsed.chords:inferChords(state.notes,state.duration,state.tempo);
+      state.audioBuffer=null;
+      if(state.audioURL) URL.revokeObjectURL(state.audioURL);
+      state.audioURL=null;
+      $('#origAudio').removeAttribute('src');
+      showProgress(true,0.95,'Menyiapkan partitur MIDI…',4);
+    }else{
+      showProgress(true,0.07,'Mendekode audio…',0);
+      const audioContext=ctx();
+      const buffer=await audioContext.decodeAudioData(ab.slice(0));
+      duration=buffer.duration;
+      state.audioBuffer=buffer;
+      if(state.audioURL) URL.revokeObjectURL(state.audioURL);
+      state.audioURL=URL.createObjectURL(file);
+      $('#origAudio').src=state.audioURL;
+      const prepared=makeModelSamples(buffer,state.vocalMode);
+      if(prepared.monoUnavailable) toast('Audio mono: mode kurangi vokal tidak dapat memisahkan suara; AI tetap menganalisis audio penuh.');
+      else if(prepared.centerFallback) toast('Mix hampir mono; pembatalan tengah dinonaktifkan agar musik tidak hilang.');
+      showProgress(true,0.13,'Audio siap — menyiapkan AI…',0);
+      if(!window.FyyAI) throw new Error('AI belum termuat. Muat ulang halaman lalu coba lagi.');
+      showProgress(true,0.16,'Memuat model AI Spotify…',1);
+      const raw=await window.FyyAI.transcribe(prepared.samples,p=>{
+        showProgress(true,0.16+p*0.58,`Transkripsi AI seluruh lagu… ${Math.round(p*100)}%`,1);
+      });
+      const arranged=arrangePianoNotes(raw);
+      state.duration=duration;
+      showProgress(true,0.78,'Mengestimasi tempo dan kunci…',2);
+      state.tempo=estimateTempo(arranged);
+      const tonal=inferKey(arranged);
+      state.key=tonal.key; state.keyRoot=tonal.root; state.keyMode=tonal.mode;
+      showProgress(true,0.87,'Menganalisis akor di setiap birama…',3);
+      const chords=inferChords(arranged,state.duration,state.tempo);
+      showProgress(true,0.95,'Menyusun aransemen piano dan partitur…',4);
+      state.notes=arranged;
+      state.chords=chords;
     }
-    state.title=file.name.replace(/\.[^.]+$/,''); $('#songTitle').value=state.title;
-    sortNotes(); refreshAll(); addProject(); showProgress(false);
-    toast('Transkripsi selesai: '+state.notes.length+' not terdeteksi');
-  }catch(e){ showProgress(false); toast('Gagal memproses file. Coba format MP3/WAV/MID.'); }
+    state.title=file.name.replace(/\.[^.]+$/,'')||'Audio baru';
+    $('#songTitle').value=state.title;
+    state.playOffset=0; state.source='score';
+    $('#scoreSrcBtn').classList.add('active'); $('#origSrcBtn').classList.remove('active');
+    sortNotes(); refreshAll(); addProject();
+    showProgress(true,1,'Selesai — partitur mencakup '+fmtTime(state.duration)+' audio.',5);
+    setTimeout(()=>{showProgress(false);closeModals();},900);
+    toast(`Selesai: ${state.notes.length.toLocaleString('id-ID')} not · ${fmtTime(state.duration)} · ${state.tempo} BPM`);
+  }catch(error){
+    console.error('FyyTruetune transcription error:',error);
+    showProgress(true,0,`Gagal: ${error.message||'format audio tidak didukung'}`,0);
+    setTimeout(()=>showProgress(false),5000);
+    toast(error.message||'Gagal memproses audio. Coba WAV atau MP3.');
+  }
 }
-function showProgress(show,pct,txt){ $('#progressWrap').classList.toggle('hidden',!show); if(show){ $('#progressFill').style.width=(pct*100)+'%'; $('#progressText').textContent=txt; } }
+function showProgress(show,pct,txt,step=0){
+  $('#progressWrap').classList.toggle('hidden',!show);
+  if(!show) return;
+  $('#progressFill').style.width=(Math.max(0,Math.min(1,pct))*100)+'%';
+  $('#progressText').textContent=txt;
+  $$('#aiSteps span').forEach((el,i)=>{
+    el.classList.toggle('done',i<step);
+    el.classList.toggle('current',i===Math.min(step,4));
+  });
+}
 
 /* ---------- Parser MIDI sederhana ---------- */
 function parseMidi(ab){
@@ -312,7 +534,7 @@ function parseMidi(ab){
     p=end;
   }
   const duration=notes.length?Math.max(...notes.map(n=>n.start+n.dur))+1:30;
-  return {notes,chords,duration};
+  return {notes,chords,duration,tempo};
 }
 
 /* ---------- Export ---------- */
@@ -335,11 +557,85 @@ function exportMidi(){
   downloadBlob(new Blob([new Uint8Array(bytes)],{type:'audio/midi'}), state.title+'.mid');
   toast('MIDI diunduh');
 }
+function xmlEscape(value){ return String(value).replace(/[&<>\"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&apos;'}[ch])); }
+function keySignatureFifths(){
+  const root=state.keyMode==='minor'?(state.keyRoot+3)%12:state.keyRoot;
+  return ({0:0,7:1,2:2,9:3,4:4,11:5,6:6,1:7,5:-1,10:-2,3:-3,8:-4})[root]??0;
+}
+function musicNoteType(ticks){
+  const types=[[1920,'whole',0],[1440,'half',1],[960,'half',0],[720,'quarter',1],[480,'quarter',0],[360,'eighth',1],[240,'eighth',0],[180,'16th',1],[120,'16th',0],[90,'32nd',1],[60,'32nd',0],[30,'64th',0]];
+  return types.reduce((best,item)=>Math.abs(item[0]-ticks)<Math.abs(best[0]-ticks)?item:best,types[0]);
+}
 function exportMusicXml(){
-  let xml=`<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="3.1"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1">`;
-  state.notes.slice(0,200).forEach(n=>{ xml+=`<note><pitch><step>${NOTE_NAMES[n.midi%12][0]}</step><octave>${Math.floor(n.midi/12)-1}</octave></pitch><duration>${Math.round(n.dur*4)}</duration><type>quarter</type></note>`; });
-  xml+=`</measure></part></score-partwise>`;
-  downloadBlob(new Blob([xml],{type:'application/xml'}), state.title+'.musicxml'); toast('MusicXML diunduh');
+  const divisions=480, beat=60/state.tempo, measureTicks=divisions*4, barDur=beat*4, grid=30;
+  const latest=state.notes.reduce((max,n)=>Math.max(max,n.start+n.dur),state.duration);
+  const bars=Math.max(1,Math.ceil(latest/barDur));
+  const segments=Array.from({length:bars},()=>({R:[],L:[]}));
+  state.notes.forEach(n=>{
+    const startAbs=Math.max(0,Math.round((n.start/beat*divisions)/grid)*grid);
+    const durationAbs=Math.max(grid,Math.round((n.dur/beat*divisions)/grid)*grid);
+    const endAbs=startAbs+durationAbs;
+    const firstBar=Math.floor(startAbs/measureTicks),lastBar=Math.min(bars-1,Math.floor((endAbs-1)/measureTicks));
+    for(let bar=firstBar;bar<=lastBar;bar++){
+      const segStart=Math.max(startAbs,bar*measureTicks)-bar*measureTicks;
+      const segEnd=Math.min(endAbs,(bar+1)*measureTicks)-bar*measureTicks;
+      if(segEnd<=segStart) continue;
+      segments[bar][n.hand==='L'?'L':'R'].push({midi:n.midi,start:segStart,duration:segEnd-segStart,tieStop:bar>firstBar,tieStart:bar<lastBar});
+    }
+  });
+  const rootFifths=keySignatureFifths();
+  let xml=`<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="3.1"><work><work-title>${xmlEscape(state.title)}</work-title></work><part-list><score-part id="P1"><part-name>Grand Piano</part-name></score-part></part-list><part id="P1">`;
+  for(let bar=0;bar<bars;bar++){
+    xml+=`<measure number="${bar+1}">`;
+    if(bar===0){
+      xml+=`<attributes><divisions>${divisions}</divisions><key><fifths>${rootFifths}</fifths><mode>${state.keyMode}</mode></key><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>`;
+      xml+=`<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${state.tempo}</per-minute></metronome></direction-type><sound tempo="${state.tempo}"/></direction>`;
+    }
+    const chord=state.chords.find(c=>Math.floor((c.start??c.time??0)/barDur)===bar);
+    if(chord){
+      const match=chord.name.match(/^([A-G])([#b]?)(m|dim)?/);
+      if(match){const kind=match[3]==='m'?'minor':match[3]==='dim'?'diminished':'major';xml+=`<harmony><root><root-step>${match[1]}</root-step>${match[2]?`<root-alter>${match[2]==='#'?1:-1}</root-alter>`:''}</root><kind>${kind}</kind></harmony>`;}
+    }
+    const lanes=[];
+    for(const hand of ['R','L']){
+      const staff=hand==='R'?1:2;
+      const groupsByStart=new Map();
+      segments[bar][hand].forEach(note=>{
+        const group=groupsByStart.get(note.start)||[]; group.push(note); groupsByStart.set(note.start,group);
+      });
+      const groups=[...groupsByStart.entries()].map(([start,notes])=>({start,notes,end:Math.max(...notes.map(n=>n.start+n.duration))})).sort((a,b)=>a.start-b.start);
+      const handLanes=[];
+      groups.forEach(group=>{
+        let lane=handLanes.find(x=>x.end<=group.start);
+        if(!lane){lane={events:[],end:0};handLanes.push(lane);}
+        lane.events.push(group);lane.end=group.end;
+      });
+      handLanes.forEach((lane,index)=>lanes.push({staff,voice:(hand==='R'?1:5)+index,events:lane.events}));
+    }
+    let firstLane=true;
+    for(const lane of lanes){
+      if(!firstLane) xml+=`<backup><duration>${measureTicks}</duration></backup>`;
+      firstLane=false;
+      let cursor=0;
+      for(const group of lane.events){
+        if(group.start>cursor){xml+=`<forward><duration>${group.start-cursor}</duration><voice>${lane.voice}</voice><staff>${lane.staff}</staff></forward>`;cursor=group.start;}
+        const ordered=group.notes.slice().sort((a,b)=>b.duration-a.duration);
+        ordered.forEach((note,index)=>{
+          const pitch=diatonicPitch(note.midi),octave=Math.floor(note.midi/12)-1;
+          const ties=(note.tieStop?'<tie type="stop"/>':'')+(note.tieStart?'<tie type="start"/>':'');
+          const notations=(note.tieStop?'<tied type="stop"/>':'')+(note.tieStart?'<tied type="start"/>':'');
+          const type=musicNoteType(note.duration);
+          xml+=`<note>${index?'<chord/>':''}<pitch><step>${pitch.letter}</step>${pitch.accidental?'<alter>1</alter>':''}<octave>${octave}</octave></pitch><duration>${note.duration}</duration>${ties}<voice>${lane.voice}</voice><type>${type[1]}</type>${type[2]?'<dot/>':''}<staff>${lane.staff}</staff>${notations?`<notations>${notations}</notations>`:''}</note>`;
+        });
+        cursor=group.end;
+      }
+      if(cursor<measureTicks) xml+=`<forward><duration>${measureTicks-cursor}</duration><voice>${lane.voice}</voice><staff>${lane.staff}</staff></forward>`;
+    }
+    xml+='</measure>';
+  }
+  xml+='</part></score-partwise>';
+  downloadBlob(new Blob([xml],{type:'application/vnd.recordare.musicxml+xml'}),state.title+'.musicxml');
+  toast(`MusicXML full durasi diunduh (${bars} birama)`);
 }
 
 /* ---------- Edit mode: klik piano roll ---------- */
@@ -377,9 +673,13 @@ $('#transposeBtn').addEventListener('click',()=>openModal('#transposeModal'));
 $('#dlMidi').addEventListener('click',()=>{ exportMidi(); closeModals(); });
 $('#dlPdf').addEventListener('click',()=>{ window.print(); });
 $('#dlMusicXml').addEventListener('click',()=>{ exportMusicXml(); closeModals(); });
-$('#dlJson').addEventListener('click',()=>{ downloadBlob(new Blob([JSON.stringify({title:state.title,notes:state.notes,chords:state.chords,tempo:state.tempo,key:state.key,duration:state.duration})],{type:'application/json'}), state.title+'.json'); closeModals(); });
-$('#openJson').addEventListener('change',async e=>{ const f=e.target.files[0]; if(!f)return; const j=JSON.parse(await f.text()); state.title=j.title||'Proyek'; state.notes=j.notes||[]; state.chords=j.chords||[]; state.tempo=j.tempo||120; state.key=j.key||'D'; state.duration=j.duration||30; $('#songTitle').value=state.title; sortNotes(); refreshAll(); closeModals(); toast('Proyek dibuka'); });
-$('#audioFile').addEventListener('change',e=>{ if(e.target.files[0]){ handleAudioFile(e.target.files[0]); closeModals(); } });
+$('#dlJson').addEventListener('click',()=>{ downloadBlob(new Blob([JSON.stringify({title:state.title,notes:state.notes,chords:state.chords,tempo:state.tempo,key:state.key,keyMode:state.keyMode,duration:state.duration})],{type:'application/json'}), state.title+'.json'); closeModals(); });
+$('#openJson').addEventListener('change',async e=>{ const f=e.target.files[0]; if(!f)return; try{ const j=JSON.parse(await f.text()); state.title=j.title||'Proyek'; state.notes=j.notes||[]; state.chords=j.chords||[]; state.tempo=j.tempo||120; state.key=j.key||'D'; state.keyMode=j.keyMode||'major'; state.keyRoot=KEY_ROOTS[state.key]??2; state.duration=j.duration||30; $('#songTitle').value=state.title; sortNotes(); refreshAll(); closeModals(); toast('Proyek dibuka'); }catch(err){toast('File proyek JSON tidak valid.');} });
+$('#audioFile').addEventListener('change',e=>{ if(e.target.files[0]) handleAudioFile(e.target.files[0]); e.target.value=''; });
+$$('#vocalOpts [data-vocal]').forEach(b=>b.addEventListener('click',()=>{
+  state.vocalMode=b.dataset.vocal;
+  $$('#vocalOpts [data-vocal]').forEach(x=>x.classList.toggle('active',x===b));
+}));
 $('#demoBtn').addEventListener('click',()=>{ loadDemo(); closeModals(); });
 $('#blankBtn').addEventListener('click',()=>{ state.notes=[]; state.chords=[]; state.duration=16; state.title='Partitur baru'; $('#songTitle').value=state.title; setMode(true); refreshAll(); closeModals(); toast('Mode Edit aktif — klik piano roll untuk menambah not'); });
 $('#micBtn').addEventListener('click',async()=>{
@@ -388,20 +688,20 @@ $('#micBtn').addEventListener('click',async()=>{
     toast('Merekam… mainkan piano/nyanyikan (maks 15 detik)');
     const rec=new MediaRecorder(stream); const chunks=[];
     rec.ondataavailable=e=>chunks.push(e.data);
-    rec.onstop=async()=>{ stream.getTracks().forEach(t=>t.stop()); const blob=new Blob(chunks); const file=new File([blob],'rekaman.webm'); await handleAudioFile(file); closeModals(); };
+    rec.onstop=async()=>{ stream.getTracks().forEach(t=>t.stop()); const blob=new Blob(chunks); const file=new File([blob],'rekaman.webm',{type:blob.type||'audio/webm'}); await handleAudioFile(file); };
     rec.start(); setTimeout(()=>rec.stop(),15000);
   }catch(e){ toast('Mikrofon tidak tersedia / izin ditolak'); }
 });
 $('#ytBtn').addEventListener('click',()=>{
-  const url=$('#ytInput').value.trim();
-  if(!url) return toast('Tempel tautan dulu');
-  showProgress(true,0.3,'Mengambil audio dari tautan…');
-  setTimeout(()=>{ showProgress(true,0.7,'Menganalisis…'); setTimeout(()=>{ loadDemo(); showProgress(false); closeModals(); toast('Tautan diproses (demo) — unggah file audio untuk hasil asli'); },900); },900);
+  toast('Tautan streaming tidak bisa dibaca langsung oleh browser. Unggah file audio yang kamu miliki.');
 });
-['dragover','drop'].forEach(ev=>document.addEventListener(ev,e=>{ e.preventDefault(); if(ev==='drop'&&e.dataTransfer.files[0]) handleAudioFile(e.dataTransfer.files[0]); }));
+['dragover','drop'].forEach(ev=>document.addEventListener(ev,e=>{
+  e.preventDefault();
+  if(ev==='drop'&&e.dataTransfer.files[0]){ openModal('#createModal'); handleAudioFile(e.dataTransfer.files[0]); }
+}));
 
 $('#playBtn').addEventListener('click',play);
-$('#prevBtn').addEventListener('click',()=>{ pause(); state.playOffset=0; updateTime(); $('#playheadRoll').style.left='0px'; });
+$('#prevBtn').addEventListener('click',()=>{ pause(); state.playOffset=0; updateTime(); $('#playheadRoll').style.left='0px'; updateSheetPlayhead(0); });
 $('#speedBtn').addEventListener('click',()=>{ const speeds=[0.5,0.75,1,1.25,1.5,2]; state.speed=speeds[(speeds.indexOf(state.speed)+1)%speeds.length]; $('#speedBtn').textContent=state.speed+'×'; if(state.playing){ pause(); play(); } });
 $('#tempoChip').addEventListener('click',()=>openModal('#settingsModal'));
 $('#tempoInput').addEventListener('change',e=>{ state.tempo=Math.min(240,Math.max(40,+e.target.value||120)); refreshAll(); });
@@ -459,7 +759,7 @@ function renderRecent(){
   state.projects.slice(0,5).forEach((p,i)=>{
     const b=document.createElement('button'); b.className='recent-item'+(i===0?' active':'');
     b.innerHTML=`<span class="ri-icon">♫</span> ${p.title}`;
-    b.addEventListener('click',()=>{ state.title=p.title; $('#songTitle').value=p.title; state.notes=p.notes||[]; state.chords=p.chords||[]; state.tempo=p.tempo||120; state.key=p.key||'D'; state.duration=p.duration||30; sortNotes(); refreshAll(); });
+    b.addEventListener('click',()=>{ state.title=p.title; $('#songTitle').value=p.title; state.notes=p.notes||[]; state.chords=p.chords||[]; state.tempo=p.tempo||120; state.key=p.key||'D'; state.keyMode=p.keyMode||'major'; state.keyRoot=KEY_ROOTS[state.key]??2; state.duration=p.duration||30; state.playOffset=0; sortNotes(); refreshAll(); });
     el.appendChild(b);
   });
 }
