@@ -5,8 +5,8 @@ Aplikasi gratis untuk membuat draf notasi piano dari audio musik berdurasi penuh
 ## Cara kerja
 
 1. Klik **Buat partitur → Unggah audio / MIDI**, lalu pilih **Dengan vokal** atau **Kurangi vokal**.
-2. Audio didekode dan dianalisis di browser. Model **Spotify Basic Pitch** menghasilkan kandidat not polifonik per potongan 44 detik; potongan bertumpang tindih agar nada dekat batas tidak terpotong. Audio asli tidak dikirim ke server.
-3. **Logika Musik Fyy** (`music-engine.js`) memproses hasil: membuang deteksi duplikat/nada yang sangat lemah, menaksir grid beat, menggeser not hanya bila onset dekat dengan grid 1/16, membagi tangan kiri/kanan dengan register serta kontinuitas melodi, dan menilai kandidat akor/kunci per birama.
+2. Audio didekode dan dianalisis di browser. Model **Spotify Basic Pitch** menghasilkan kandidat not polifonik per potongan 44 detik; potongan bertumpang tindih agar nada dekat batas tidak terpotong. Mode deteksi menghindari langkah fallback pitch yang rawan menambah not tanpa onset jelas. Audio asli tidak dikirim ke server.
+3. **Logika Musik Fyy** (`music-engine.js`) membersihkan deteksi duplikat/lemah, mengestimasi BPM dari pulsa transien audio (atau onset not bila pulsa kurang yakin), membagi bass/tangan kiri dan melodi/tangan kanan, lalu menilai kandidat akor/kunci. Onset hanya digeser saat dekat grid 1/16; durasi not dari model tidak dikuantisasi ulang.
 4. Hasil lengkap ditampilkan di grand staff dan piano roll. Pengguna dapat mengecek/mengeditnya lalu mengunduh MIDI, MusicXML full durasi, PDF cetak, atau JSON.
 
 ## Logika musik buatan Fyy
@@ -15,9 +15,9 @@ Mesin di `music-engine.js` adalah algoritme deterministik buatan proyek, bukan m
 
 - Normalisasi event dan deduplikasi pitch yang berdekatan.
 - Pembuangan event terlalu pendek/sangat lemah dan filter konservatif untuk sebagian nada harmonik yang jelas-jelas lebih lemah dari fundamentalnya.
-- Estimasi tempo dari interval onset dengan kandidat subdivision biner/triol, lalu estimasi fase grid.
-- Kuantisasi lembut: not **tidak** dipaksa ke grid jika jaraknya cukup jauh.
-- Pemisahan tangan dari register, cluster akor serentak, dan catatan gerak nada terakhir; fingering tidak dikarang otomatis.
+- Estimasi tempo dari envelope transien multi-band; hasil dengan confidence rendah tidak mengalahkan estimasi onset-not.
+- Kuantisasi lembut hanya pada onset yang dekat dengan grid; **durasi not dipertahankan** dari estimasi model, tidak dibulatkan ke grid.
+- Pemisahan bass/tangan kiri dan register atas/tangan kanan, dibantu cluster akor serentak serta kontinuitas; fingering tidak dikarang otomatis.
 - Estimasi kunci berbasis profil pitch-class dan pemilihan akor per birama berdasarkan nada akor, nada bass, dan kemiripan antarbirama.
 
 Algoritme ini membuat hasil lebih terstruktur, tetapi tidak dapat memulihkan sumber instrumen yang memang saling tumpang tindih.
@@ -34,11 +34,11 @@ Algoritme ini membuat hasil lebih terstruktur, tetapi tidak dapat memulihkan sum
 - Grand staff SVG banyak sistem/birama, piano roll, label akor, keyboard, dan playhead.
 - Piano roll hanya menggambar area yang sedang terlihat; pemutar synth menjadwalkan nada bertahap agar lagu panjang tidak memuat semua suara sekaligus.
 - Perkiraan tempo/kunci/akor, pemutaran synth, metronom, loop, speed control, edit not, transposisi, filter tangan, dan tingkat kesulitan.
-- Ekspor MIDI, MusicXML, PDF via cetak, dan JSON; proyek disimpan di localStorage.
+- Ekspor MIDI format multi-track (tempo, melodi/tangan kanan, bass/tangan kiri), MusicXML, PDF via cetak, dan JSON; proyek disimpan di localStorage.
 
 ## Batasan yang perlu diketahui
 
-Basic Pitch mendeteksi pitch polifonik, tetapi bukan pemisah instrumen/vokal atau transcriber lirik. Audio master yang padat, drum, distorsi, dan banyak instrumen bisa menyebabkan nada hilang atau nada tambahan. Pembagian tangan, tempo, kunci, dan akor dari logika sendiri adalah estimasi—bukan partitur studio yang dijamin benar. Gunakan hasil sebagai draf dan dengarkan/cek ulang sebelum dipakai. Tautan YouTube/TikTok tidak diambil oleh aplikasi.
+Basic Pitch mendeteksi pitch polifonik, tetapi bukan pemisah stem instrumen/vokal atau transcriber lirik. Audio master yang padat, drum, distorsi, dan banyak instrumen bisa menyebabkan nada hilang atau nada tambahan. Aplikasi ini belum dapat menjamin akurasi 90% untuk lagu campuran; pembagian tangan, tempo, kunci, akor, dan durasi tetap merupakan estimasi, bukan partitur studio yang dijamin benar. Gunakan hasil sebagai draf dan cocokkan dengan audio asli. Tautan YouTube/TikTok tidak diambil oleh aplikasi.
 
 ## Jalankan dan tes
 

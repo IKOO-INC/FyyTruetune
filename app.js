@@ -425,7 +425,9 @@ async function handleAudioFile(file){
       const prepared=makeModelSamples(buffer,state.vocalMode);
       if(prepared.monoUnavailable) toast('Audio mono: mode kurangi vokal tidak dapat memisahkan suara; AI tetap menganalisis audio penuh.');
       else if(prepared.centerFallback) toast('Mix hampir mono; pembatalan tengah dinonaktifkan agar musik tidak hilang.');
-      showProgress(true,0.13,'Audio siap — menyiapkan AI…',0);
+      showProgress(true,0.13,'Mencari pulsa ritme dan BPM dari audio…',1);
+      const audioBeat=MUSIC.estimateAudioTempo(prepared.samples,22050);
+      const tempoHint=audioBeat.confidence>=0.48&&Number.isFinite(audioBeat.tempo)?audioBeat:null;
       if(!window.FyyAI) throw new Error('AI belum termuat. Muat ulang halaman lalu coba lagi.');
       showProgress(true,0.16,'Memuat model AI Spotify…',1);
       const raw=await window.FyyAI.transcribe(prepared.samples,p=>{
@@ -434,8 +436,8 @@ async function handleAudioFile(file){
       state.duration=duration;
       showProgress(true,0.78,'Logika musik Fyy: membersihkan dan merapikan not…',2);
       await new Promise(resolve=>setTimeout(resolve,0));
-      const analysis=MUSIC.analyze(raw,duration);
-      musicReport=analysis;
+      const analysis=MUSIC.analyze(raw,duration,tempoHint);
+      musicReport={...analysis,audioBeat};
       state.tempo=analysis.tempo;
       state.key=analysis.key.key; state.keyRoot=analysis.key.root; state.keyMode=analysis.key.mode;
       state.notes=analysis.notes;
@@ -450,7 +452,10 @@ async function handleAudioFile(file){
     showProgress(true,1,'Selesai — partitur mencakup '+fmtTime(state.duration)+' audio.',5);
     setTimeout(()=>{showProgress(false);closeModals();},900);
     const removed=musicReport?Math.max(0,musicReport.stats.input-musicReport.stats.cleaned):0;
-    const rhythm=musicReport?.beat?.confidence>=0.68?'ritme cukup stabil':'ritme perlu dicek';
+    const audioTempoConfidence=musicReport?.audioBeat?.confidence;
+    const rhythm=Number.isFinite(audioTempoConfidence)
+      ?(audioTempoConfidence>=0.66?'BPM audio cukup stabil':'BPM otomatis perkiraan; cocokkan dengan lagu asli')
+      :(musicReport?.beat?.confidence>=0.68?'tempo MIDI asli':'ritme perlu dicek');
     toast(`Selesai: ${state.notes.length.toLocaleString('id-ID')} not · ${fmtTime(state.duration)} · ${state.tempo} BPM · ${removed} deteksi lemah/duplikat disaring · ${rhythm}`);
   }catch(error){
     console.error('FyyTruetune transcription error:',error);
@@ -472,52 +477,139 @@ function showProgress(show,pct,txt,step=0){
 
 /* ---------- Parser MIDI sederhana ---------- */
 function parseMidi(ab){
-  const dv=new DataView(ab); let p=8; const readVar=()=>{let v=0;while(true){const b=dv.getUint8(p++);v=(v<<7)|(b&0x7f);if(!(b&0x80))break;}return v;};
-  const notes=[],chords=[]; let fmt=dv.getUint16(4), ntrks=dv.getUint16(6);
-  let tempo=120, div=480, absT=0, running=0; const active={};
-  for(let tr=0;tr<ntrks;tr++){
-    p+=4; const len=dv.getUint32(p); p+=4; const end=p+len; absT=0;
+  const dv=new DataView(ab);
+  if(dv.byteLength<14) throw new Error('Header MIDI tidak lengkap.');
+  const headerLength=dv.getUint32(4),format=dv.getUint16(8),trackCount=dv.getUint16(10),rawDivision=dv.getUint16(12);
+  if(headerLength<6||8+headerLength>dv.byteLength) throw new Error('Header MIDI tidak valid.');
+  if(format>1||(rawDivision&0x8000)) throw new Error('Format MIDI atau pembagian waktu SMPTE belum didukung.');
+  const division=rawDivision||480;
+  let p=8+headerLength;
+  const notes=[],tempoEvents=[];
+  const readVar=end=>{
+    let value=0,byte;
+    do{
+      if(p>=end) throw new Error('Data MIDI terpotong.');
+      byte=dv.getUint8(p++);value=(value<<7)|(byte&0x7f);
+    }while(byte&0x80);
+    return value;
+  };
+  const active=new Map();let sequence=0;
+  for(let track=0;track<trackCount;track++){
+    if(p+8>dv.byteLength) throw new Error('Track MIDI terpotong.');
+    const tag=String.fromCharCode(dv.getUint8(p),dv.getUint8(p+1),dv.getUint8(p+2),dv.getUint8(p+3));p+=4;
+    if(tag!=='MTrk') throw new Error('Chunk track MIDI tidak valid.');
+    const length=dv.getUint32(p);p+=4;
+    if(p+length>dv.byteLength) throw new Error('Panjang track MIDI tidak valid.');
+    const end=p+length;
+    let tick=0,running=0,trackName='';
     while(p<end){
-      const dt=readVar(); absT+=dt;
-      let st=dv.getUint8(p);
-      if(st<0x80){ st=running; } else { p++; running=st; }
-      if(st===0xFF){ const type=dv.getUint8(p++); const l=readVar(); if(type===0x51){ const us=(dv.getUint8(p)<<16)|(dv.getUint8(p+1)<<8)|dv.getUint8(p+2); tempo=60000000/us; } p+=l; }
-      else if(st===0xF0||st===0xF7){ const l=readVar(); p+=l; }
-      else{
-        const nch=(st&0xF0)===0xC0||(st&0xF0)===0xD0?1:2;
-        const d1=dv.getUint8(p), d2=nch>1?dv.getUint8(p+1):0; p+=nch;
-        const tSec=absT/div*(60/tempo);
-        if((st&0xF0)===0x90&&d2>0) active[d1]={start:tSec,vel:d2};
-        if(((st&0xF0)===0x80)||((st&0xF0)===0x90&&d2===0)){
-          const a=active[d1]; if(a){ notes.push({midi:d1,start:a.start,dur:Math.max(0.1,tSec-a.start),hand:d1>=60?'R':'L',finger:d1>=60?3:5}); delete active[d1]; }
+      tick+=readVar(end);
+      let status=dv.getUint8(p);
+      if(status<0x80){if(!running) throw new Error('Status MIDI berjalan tidak valid.');status=running;}
+      else{p++;if(status<0xF0) running=status;}
+      if(status===0xFF){
+        if(p>=end) break;
+        const type=dv.getUint8(p++),size=readVar(end);
+        if(type===0x03&&size>0){
+          let name='';for(let i=0;i<size&&p+i<end;i++) name+=String.fromCharCode(dv.getUint8(p+i));
+          trackName=name;
+        }
+        if(type===0x51&&size>=3&&p+2<end){
+          const microseconds=(dv.getUint8(p)<<16)|(dv.getUint8(p+1)<<8)|dv.getUint8(p+2);
+          if(microseconds>0) tempoEvents.push({tick,microseconds,sequence:sequence++});
+        }
+        p=Math.min(end,p+size);
+      }else if(status===0xF0||status===0xF7){
+        p=Math.min(end,p+readVar(end));
+      }else{
+        const command=status&0xF0,channel=status&0x0F;
+        const count=command===0xC0||command===0xD0?1:2;
+        if(p+count>end) throw new Error('Event MIDI terpotong.');
+        const midi=dv.getUint8(p++),velocity=count===2?dv.getUint8(p++):0;
+        if(command===0x90&&velocity>0){
+          const key=track+':'+channel+':'+midi,list=active.get(key)||[];
+          const hand=trackName.includes('Left Hand')?'L':trackName.includes('Right Hand')?'R':null;
+          list.push({tick,midi,channel,hand});active.set(key,list);
+        }else if(command===0x80||(command===0x90&&velocity===0)){
+          const key=track+':'+channel+':'+midi,list=active.get(key);
+          if(list?.length){const onset=list.shift();notes.push({...onset,endTick:tick});if(!list.length)active.delete(key);}
         }
       }
     }
+    if(p>end) throw new Error('Data track MIDI melebihi panjang chunk.');
     p=end;
   }
-  const duration=notes.length?Math.max(...notes.map(n=>n.start+n.dur))+1:30;
-  return {notes,chords,duration,tempo};
+  tempoEvents.sort((a,b)=>a.tick-b.tick||a.sequence-b.sequence);
+  let current={tick:0,seconds:0,microseconds:500000};
+  const tempoMap=[current];
+  for(const event of tempoEvents){
+    if(event.tick<current.tick) continue;
+    if(event.tick===current.tick){current={...current,microseconds:event.microseconds};tempoMap[tempoMap.length-1]=current;}
+    else{
+      current={tick:event.tick,seconds:current.seconds+(event.tick-current.tick)*current.microseconds/(division*1e6),microseconds:event.microseconds};
+      tempoMap.push(current);
+    }
+  }
+  const tickToSeconds=tick=>{
+    let lo=0,hi=tempoMap.length;
+    while(lo<hi){const mid=(lo+hi)>>1;if(tempoMap[mid].tick<=tick)lo=mid+1;else hi=mid;}
+    const segment=tempoMap[Math.max(0,lo-1)];
+    return segment.seconds+(tick-segment.tick)*segment.microseconds/(division*1e6);
+  };
+  const initialTempo=60000000/(tempoMap[0]?.microseconds||500000);
+  const parsed=notes.map(note=>{
+    const start=tickToSeconds(note.tick),end=tickToSeconds(note.endTick);
+    const hand=note.hand|| (note.midi>=60?'R':'L');
+    return {midi:note.midi,start,dur:Math.max(0.035,end-start),hand,finger:null};
+  });
+  const duration=parsed.length?Math.max(...parsed.map(n=>n.start+n.dur)):30;
+  return {notes:parsed,chords:[],duration,tempo:initialTempo};
 }
 
 /* ---------- Export ---------- */
 function downloadBlob(blob,name){ const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),2000); }
 function exportMidi(){
-  const div=480, tempoUs=Math.round(60000000/state.tempo);
-  const events=[];
-  state.notes.forEach(n=>{ events.push({t:Math.round(n.start/(60/state.tempo)*div),type:'on',midi:n.midi,vel:90}); events.push({t:Math.round((n.start+n.dur)/(60/state.tempo)*div),type:'off',midi:n.midi}); });
-  events.sort((a,b)=>a.t-b.t||(a.type==='off'?-1:1));
-  const bytes=[]; const push=(...b)=>bytes.push(...b);
-  const varLen=v=>{ const out=[]; do{ out.unshift(v&0x7f); v>>=7; }while(v); out.forEach((b,i)=>push(i<out.length-1?b|0x80:b)); };
-  push(0x4D,0x54,0x68,0x64,0,0,0,6,0,0,0,1,0,div>>8,div&0xFF);
-  const track=[]; const tp=(...b)=>track.push(...b);
-  const tv=v=>{ const out=[]; do{ out.unshift(v&0x7f); v>>=7; }while(v); out.forEach((b,i)=>tp(i<out.length-1?b|0x80:b)); };
-  tv(0); tp(0xFF,0x51,0x03,tempoUs>>16,(tempoUs>>8)&0xFF,tempoUs&0xFF);
-  let last=0;
-  events.forEach(e=>{ tv(e.t-last); last=e.t; tp(e.type==='on'?0x90:0x80,e.midi,e.type==='on'?e.vel:0); });
-  tv(0); tp(0xFF,0x2F,0x00);
-  push(0x4D,0x54,0x72,0x6B,(track.length>>>24)&0xFF,(track.length>>>16)&0xFF,(track.length>>>8)&0xFF,track.length&0xFF,...track);
-  downloadBlob(new Blob([new Uint8Array(bytes)],{type:'audio/midi'}), state.title+'.mid');
-  toast('MIDI diunduh');
+  const div=480,tempoUs=Math.round(60000000/state.tempo),beat=60/state.tempo;
+  const chunks=[];
+  const makeTrack=(name,events)=>{
+    const track=[],tp=(...values)=>track.push(...values);
+    const tv=value=>{
+      let v=Math.max(0,Math.floor(value));
+      const out=[v&0x7f];
+      while((v>>=7)>0) out.unshift((v&0x7f)|0x80);
+      track.push(...out);
+    };
+    const nameBytes=Array.from(new TextEncoder().encode(name));
+    tv(0);tp(0xFF,0x03);tv(nameBytes.length);track.push(...nameBytes);
+    if(name==='Tempo'){
+      tv(0);tp(0xFF,0x51,0x03,(tempoUs>>16)&0xFF,(tempoUs>>8)&0xFF,tempoUs&0xFF);
+    }else{
+      events.sort((a,b)=>a.t-b.t||(a.type==='off'?-1:1));
+      let last=0;
+      for(const event of events){
+        tv(event.t-last);last=event.t;
+        tp(event.type==='on'?0x90|event.channel:0x80|event.channel,event.midi,event.type==='on'?event.vel:0);
+      }
+    }
+    tv(0);tp(0xFF,0x2F,0x00);
+    chunks.push([0x4D,0x54,0x72,0x6B,(track.length>>>24)&0xFF,(track.length>>>16)&0xFF,(track.length>>>8)&0xFF,track.length&0xFF]);
+    chunks.push(track);
+  };
+  const noteEvents=hand=>state.notes.filter(n=>hand==='R'?n.hand!=='L':n.hand==='L').flatMap(n=>{
+    const start=Math.round(n.start/beat*div),end=Math.max(start+1,Math.round((n.start+n.dur)/beat*div));
+    const channel=hand==='R'?0:1;
+    return [
+      {t:start,type:'on',midi:n.midi,vel:90,channel},
+      {t:end,type:'off',midi:n.midi,vel:0,channel},
+    ];
+  });
+  makeTrack('Tempo',[]);
+  makeTrack('Melody - Right Hand',noteEvents('R'));
+  makeTrack('Bass - Left Hand',noteEvents('L'));
+  const bytes=[0x4D,0x54,0x68,0x64,0,0,0,6,0,1,0,3,div>>8,div&0xFF];
+  for(const chunk of chunks) for(const byte of chunk) bytes.push(byte);
+  downloadBlob(new Blob([new Uint8Array(bytes)],{type:'audio/midi'}),state.title+'.mid');
+  toast('MIDI diunduh — bass dan melodi ada di track terpisah');
 }
 function xmlEscape(value){ return String(value).replace(/[&<>\"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&apos;'}[ch])); }
 function keySignatureFifths(){
@@ -529,13 +621,13 @@ function musicNoteType(ticks){
   return types.reduce((best,item)=>Math.abs(item[0]-ticks)<Math.abs(best[0]-ticks)?item:best,types[0]);
 }
 function exportMusicXml(){
-  const divisions=480, beat=60/state.tempo, measureTicks=divisions*4, barDur=beat*4, grid=30;
+  const divisions=480,beat=60/state.tempo,measureTicks=divisions*4,barDur=beat*4;
   const latest=state.notes.reduce((max,n)=>Math.max(max,n.start+n.dur),state.duration);
   const bars=Math.max(1,Math.ceil(latest/barDur));
   const segments=Array.from({length:bars},()=>({R:[],L:[]}));
   state.notes.forEach(n=>{
-    const startAbs=Math.max(0,Math.round((n.start/beat*divisions)/grid)*grid);
-    const durationAbs=Math.max(grid,Math.round((n.dur/beat*divisions)/grid)*grid);
+    const startAbs=Math.max(0,Math.round(n.start/beat*divisions));
+    const durationAbs=Math.max(1,Math.round(n.dur/beat*divisions));
     const endAbs=startAbs+durationAbs;
     const firstBar=Math.floor(startAbs/measureTicks),lastBar=Math.min(bars-1,Math.floor((endAbs-1)/measureTicks));
     for(let bar=firstBar;bar<=lastBar;bar++){

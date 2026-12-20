@@ -20,7 +20,8 @@
       const midi=Math.round(Number(item.midi));
       const start=Number(item.start), dur=Number(item.dur), amp=Number(item.amp);
       if(!Number.isFinite(midi)||midi<21||midi>108||!Number.isFinite(start)||start<0||!Number.isFinite(dur)||dur<=0) continue;
-      out.push({midi,start,dur:Math.max(0.035,dur),amp:clamp(Number.isFinite(amp)?amp:0.45,0,1)});
+      const hand=item.hand==='L'||item.hand==='R'?item.hand:null;
+      out.push({midi,start,dur:Math.max(0.035,dur),amp:clamp(Number.isFinite(amp)?amp:0.45,0,1),...(hand?{hand}:{})});
     }
     return out.sort((a,b)=>a.start-b.start||a.midi-b.midi);
   }
@@ -36,7 +37,7 @@
       for(let i=list.length-1;i>=0;i--){
         const candidate=list[i];
         if(note.start-candidate.start>0.055) break;
-        if(Math.abs(note.start-candidate.start)<=0.055){duplicate=candidate;break;}
+        if(Math.abs(note.start-candidate.start)<=0.055&&!(note.hand&&candidate.hand&&note.hand!==candidate.hand)){duplicate=candidate;break;}
       }
       if(duplicate){
         const startWeight=Math.max(0.1,duplicate.amp)+Math.max(0.1,note.amp);
@@ -115,12 +116,16 @@
 
   function estimateBeatGrid(events,preferredTempo=null){
     const onsets=clusterOnsets(events,0.045);
-    if(Number.isFinite(Number(preferredTempo))&&Number(preferredTempo)>0){
-      const tempo=clamp(Number(preferredTempo),50,200),beat=60/tempo;
-      return {tempo,beat,phase:estimateGridPhase(onsets,beat),confidence:0.98,onsets};
+    const hint=preferredTempo&&typeof preferredTempo==='object'?preferredTempo:null;
+    const hintedTempo=hint?Number(hint.tempo):Number(preferredTempo);
+    if(Number.isFinite(hintedTempo)&&hintedTempo>0){
+      const tempo=clamp(hintedTempo,40,240),beat=60/tempo;
+      const phase=Number.isFinite(Number(hint?.phase))?Number(hint.phase):estimateGridPhase(onsets,beat);
+      const confidence=clamp(Number.isFinite(Number(hint?.confidence))?Number(hint.confidence):0.98,0,0.98);
+      return {tempo,beat,phase,confidence,onsets};
     }
     if(onsets.length<4){
-      const tempo=clamp(Number(preferredTempo)||120,50,200),beat=60/tempo;
+      const tempo=clamp(Number(preferredTempo)||120,40,240),beat=60/tempo;
       return {tempo,beat,phase:0,confidence:0.12,onsets};
     }
     const intervals=[];
@@ -129,7 +134,7 @@
       if(gap>=0.095&&gap<=3.2) intervals.push({gap,weight:Math.sqrt(Math.max(0.15,onsets[i].weight*onsets[i-1].weight))});
     }
     if(intervals.length<3){
-      const tempo=clamp(Number(preferredTempo)||120,50,200),beat=60/tempo;
+      const tempo=clamp(Number(preferredTempo)||120,40,240),beat=60/tempo;
       return {tempo,beat,phase:0,confidence:0.16,onsets};
     }
     const units=[
@@ -139,7 +144,7 @@
       {value:1/3,weight:0.48},{value:2/3,weight:0.48},{value:4/3,weight:0.42},
     ];
     let best={score:-Infinity,tempo:120,beat:0.5};
-    for(let tempo=50;tempo<=200;tempo+=0.5){
+    for(let tempo=40;tempo<=240;tempo+=0.5){
       const beat=60/tempo;
       let fit=0,total=0;
       for(const {gap,weight} of intervals){
@@ -162,38 +167,34 @@
       if(score>best.score) best={score,tempo,beat};
     }
     const confidence=clamp(best.score,0,1);
-    const tempo=clamp(Math.round(best.tempo*2)/2,50,200);
+    const tempo=clamp(Math.round(best.tempo*2)/2,40,240);
     const beat=60/tempo;
     return {tempo,beat,phase:estimateGridPhase(onsets,beat),confidence,onsets};
   }
 
   function quantizeNoteEvents(events,grid){
     const beat=grid.beat||0.5,step=beat/4,phase=grid.phase||0;
-    const tolerance=Math.min(0.085,Math.max(0.026,step*(0.15+0.18*(grid.confidence||0))));
+    const tolerance=Math.min(0.075,Math.max(0.02,step*(0.12+0.14*(grid.confidence||0))));
     return events.map(note=>{
       const result={...note};
       const nearestStart=phase+Math.round((note.start-phase)/step)*step;
+      // Correct only a near-grid onset. Keep the measured audio duration intact:
+      // snapping note-offs made short notes too long and sustained notes too short.
       if(Math.abs(nearestStart-note.start)<=tolerance) result.start=Math.max(0,nearestStart);
-      const end=note.start+note.dur;
-      const nearestEnd=phase+Math.round((end-phase)/step)*step;
-      if(Math.abs(nearestEnd-end)<=tolerance*1.6){
-        const qEnd=Math.max(result.start+0.07,nearestEnd);
-        result.dur=qEnd-result.start;
-      }
       return result;
     }).sort((a,b)=>a.start-b.start||a.midi-b.midi);
   }
 
   function chooseHand(note,last){
     const midi=note.midi;
-    if(midi<=51) return 'L';
-    if(midi>=76) return 'R';
+    if(midi<=55) return 'L';
+    if(midi>=67) return 'R';
     const freshness=hand=>last[hand]&&note.start-last[hand].start<1.65;
     const cost=hand=>{
       const anchor=hand==='L'?49:72;
       let value=Math.abs(midi-anchor)*(hand==='L'?0.026:0.022);
-      if(hand==='L'&&midi>67) value+=0.22+(midi-67)*0.025;
-      if(hand==='R'&&midi<54) value+=0.24+(54-midi)*0.025;
+      if(hand==='L'&&midi>64) value+=0.30+(midi-64)*0.025;
+      if(hand==='R'&&midi<60) value+=0.30+(60-midi)*0.025;
       if(freshness(hand)){
         const leap=Math.abs(midi-last[hand].midi);
         value+=Math.min(30,leap)*0.018-0.30;
@@ -205,7 +206,7 @@
 
   function assignHands(events,beat=0.5){
     const sorted=events.map(n=>({...n})).sort((a,b)=>a.start-b.start||a.midi-b.midi);
-    const tolerance=Math.max(0.035,Math.min(0.06,beat*0.09));
+    const tolerance=Math.max(0.04,Math.min(0.075,beat*0.11));
     const groups=[];
     for(const note of sorted){
       let group=groups[groups.length-1];
@@ -215,25 +216,22 @@
     const last={L:null,R:null};
     for(const group of groups){
       const notes=group.notes.sort((a,b)=>a.midi-b.midi);
-      let split=-1,bestScore=-Infinity;
-      if(notes.length>=2){
-        for(let i=1;i<notes.length;i++){
-          const gap=notes[i].midi-notes[i-1].midi;
-          const lowAvg=notes.slice(0,i).reduce((s,n)=>s+n.midi,0)/i;
-          const highAvg=notes.slice(i).reduce((s,n)=>s+n.midi,0)/(notes.length-i);
-          if(gap<8||lowAvg>62||highAvg<59) continue;
-          const score=gap-Math.abs((lowAvg+highAvg)/2-60)*0.10-Math.abs(lowAvg-49)*0.018-Math.abs(highAvg-72)*0.012;
-          if(score>bestScore){bestScore=score;split=i;}
-        }
-        if(bestScore<8) split=-1;
+      const low=notes.filter(n=>n.midi<=55), high=notes.filter(n=>n.midi>=67);
+      const hasBass=low.length>0, hasTreble=high.length>0;
+      let splitAt=null;
+      if(hasBass&&notes[notes.length-1].midi>=60){
+        const lowestTreble=notes.find(n=>n.midi>=60)?.midi;
+        splitAt=(low[low.length-1].midi+lowestTreble)/2;
       }
-      if(split<0&&notes.length>=2){
-        const avg=notes.reduce((sum,n)=>sum+n.midi,0)/notes.length;
-        if(avg<=56) split=notes.length;
-        else if(avg>=70) split=0;
-      }
-      notes.forEach((note,index)=>{
-        const hand=split>=0?(index<split?'L':'R'):chooseHand(note,last);
+      notes.forEach(note=>{
+        let hand;
+        if(note.hand==='L'||note.hand==='R') hand=note.hand;
+        else if(note.midi<=55) hand='L';
+        else if(note.midi>=67) hand='R';
+        else if(splitAt!==null) hand=note.midi<=splitAt?'L':'R';
+        else if(hasBass) hand='L';
+        else if(hasTreble) hand='R';
+        else hand=chooseHand(note,last);
         note.hand=hand;
         // Fingering is intentionally not fabricated from pitch class.
         note.finger=null;
@@ -321,6 +319,105 @@
     return chords;
   }
 
+  // Estimate the pulse from audio transients rather than treating every detected
+  // pitch as a beat. A three-band energy-flux envelope helps both kick and snare
+  // attacks contribute, while normalized autocorrelation handles quiet passages.
+  function estimateAudioTempo(samples,sampleRate=22050){
+    if(!samples||!Number.isFinite(sampleRate)||sampleRate<=0||samples.length<sampleRate*1.5){
+      return {tempo:null,beat:null,phase:0,confidence:0,score:0};
+    }
+    // BPM is a global estimate; cap the pulse scan so very long uploads do not
+    // lock the browser tab while analyzing the entire file a second time.
+    const analysisLength=Math.min(samples.length,Math.floor(sampleRate*90));
+    const hop=256,frameCount=Math.ceil(analysisLength/hop),fps=sampleRate/hop;
+    const low=new Float32Array(frameCount),mid=new Float32Array(frameCount),high=new Float32Array(frameCount);
+    const alphaLow=1-Math.exp(-2*Math.PI*140/sampleRate);
+    const alphaUpper=1-Math.exp(-2*Math.PI*1500/sampleRate);
+    let lowPass=0,upperPass=0,index=0;
+    for(let frame=0;frame<frameCount;frame++){
+      let lowEnergy=0,midEnergy=0,highEnergy=0,count=0;
+      for(let j=0;j<hop&&index<samples.length;j++,index++){
+        const value=Number(samples[index])||0;
+        lowPass+=alphaLow*(value-lowPass);
+        upperPass+=alphaUpper*(value-upperPass);
+        const lo=lowPass,mi=upperPass-lowPass,hi=value-upperPass;
+        lowEnergy+=lo*lo;midEnergy+=mi*mi;highEnergy+=hi*hi;count++;
+      }
+      const divisor=Math.max(1,count);
+      low[frame]=Math.sqrt(lowEnergy/divisor);
+      mid[frame]=Math.sqrt(midEnergy/divisor);
+      high[frame]=Math.sqrt(highEnergy/divisor);
+    }
+    const novelty=new Float32Array(frameCount);
+    const logEnergy=value=>Math.log(1e-7+value);
+    for(let i=1;i<frameCount;i++){
+      novelty[i]=Math.max(0,logEnergy(low[i])-logEnergy(low[i-1]))*0.85
+        +Math.max(0,logEnergy(mid[i])-logEnergy(mid[i-1]))
+        +Math.max(0,logEnergy(high[i])-logEnergy(high[i-1]))*0.65;
+    }
+    let mean=0;
+    for(const value of novelty) mean+=value;
+    mean/=frameCount;
+    let variance=0,maxNovelty=0;
+    for(let i=0;i<frameCount;i++){
+      novelty[i]-=mean;
+      variance+=novelty[i]*novelty[i];
+      maxNovelty=Math.max(maxNovelty,novelty[i]);
+    }
+    const rms=Math.sqrt(variance/frameCount);
+    if(maxNovelty<1e-4||rms<1e-5) return {tempo:null,beat:null,phase:0,confidence:0,score:0};
+
+    const threshold=mean+0.65*rms,onsets=[];
+    const minDistance=Math.max(1,Math.round(fps*0.075));
+    let lastPeak=-minDistance;
+    for(let i=1;i<frameCount-1;i++){
+      const strength=novelty[i]+mean;
+      if(strength<threshold||novelty[i]<novelty[i-1]||novelty[i]<=novelty[i+1]||i-lastPeak<minDistance) continue;
+      onsets.push({time:i/fps,weight:strength,count:1});lastPeak=i;
+    }
+    const peakIntervals=[];
+    for(let i=1;i<onsets.length;i++){
+      const gap=onsets[i].time-onsets[i-1].time;
+      if(gap>=0.12&&gap<=1.6) peakIntervals.push(gap);
+    }
+    peakIntervals.sort((a,b)=>a-b);
+    const medianInterval=peakIntervals.length?peakIntervals[Math.floor(peakIntervals.length/2)]:null;
+    const maxLag=Math.min(frameCount-2,Math.ceil(fps*60/40*3));
+    const correlations=new Float32Array(maxLag+1);
+    for(let lag=1;lag<=maxLag;lag++){
+      let dot=0,aa=0,bb=0;
+      for(let i=lag;i<frameCount;i++){
+        const a=novelty[i],b=novelty[i-lag];
+        dot+=a*b;aa+=a*a;bb+=b*b;
+      }
+      correlations[lag]=dot/Math.sqrt(Math.max(1e-12,aa*bb));
+    }
+    const correlationAt=lag=>{
+      if(lag<1||lag>maxLag) return 0;
+      const base=Math.floor(lag),fraction=lag-base;
+      return correlations[base]*(1-fraction)+(correlations[Math.min(maxLag,base+1)]||0)*fraction;
+    };
+    let best={score:-Infinity,tempo:120,raw:0};
+    for(let tempo=40;tempo<=200;tempo+=0.5){
+      const beat=60/tempo,lag=fps*beat;
+      const raw=correlationAt(lag)+0.28*correlationAt(lag*2)+0.10*correlationAt(lag*3);
+      let intervalFit=0;
+      if(medianInterval){
+        const fit=target=>Math.exp(-0.5*(Math.log(medianInterval/target)/0.16)**2);
+        // A median pulse spacing usually marks the beat; a clear half-beat
+        // pattern can still support the slower quarter-note candidate.
+        intervalFit=Math.max(fit(beat),fit(beat/2)*0.72,fit(beat/3)*0.38,fit(beat*2)*0.56);
+      }
+      // Keep half/double candidates from winning on autocorrelation alone.
+      const score=raw+intervalFit*0.55-0.15*Math.abs(Math.log2(tempo/112));
+      if(score>best.score) best={score,tempo,raw,intervalFit};
+    }
+    const tempo=Math.round(best.tempo*2)/2,beat=60/tempo;
+    const phase=onsets.length>=3?estimateGridPhase(onsets,beat):0;
+    const confidence=clamp((best.raw-0.16)/1.05,0,0.92);
+    return {tempo,beat,phase,confidence,score:best.raw,onsets};
+  }
+
   function analyze(raw,duration,preferredTempo=null){
     const cleaned=cleanNoteEvents(raw);
     const beat=estimateBeatGrid(cleaned,preferredTempo);
@@ -331,5 +428,5 @@
     return {notes,chords,tempo:beat.tempo,beat,key,stats:{input:(raw||[]).length,cleaned:cleaned.length,output:notes.length}};
   }
 
-  return {cleanNoteEvents,clusterOnsets,estimateBeatGrid,quantizeNoteEvents,assignHands,inferKey,inferChords,analyze};
+  return {cleanNoteEvents,clusterOnsets,estimateBeatGrid,estimateAudioTempo,quantizeNoteEvents,assignHands,inferKey,inferChords,analyze};
 });

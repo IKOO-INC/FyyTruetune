@@ -93,7 +93,10 @@ async function inferChunk(model, samples, onProgress){
   }finally{
     input.dispose();
   }
-  return outputToNotesPoly(frames, onsets, 0.5, 0.3, 5, true, null, null, true, 11);
+  // In a dense mixed song, avoid the melodia fallback: it invents extra
+  // residual-pitch notes without a confident onset. A shorter tail tolerance
+  // also prevents model activation decay from making MIDI notes needlessly long.
+  return outputToNotesPoly(frames, onsets, 0.5, 0.3, 5, true, null, null, false, 6);
 }
 
 window.FyyAI = {

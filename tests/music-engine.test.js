@@ -33,6 +33,27 @@ test('uses MIDI tempo metadata instead of guessing a half-time alternative',()=>
   assert.ok(grid.confidence>0.9);
 });
 
+test('estimates audio tempo from transient pulses and resists half-time guesses',()=>{
+  const sampleRate=22050;
+  function clickTrack(tempo,seconds=8,subdivision=1){
+    const audio=new Float32Array(seconds*sampleRate);
+    for(let time=0;time<seconds;time+=60/tempo/subdivision){
+      const start=Math.round(time*sampleRate);
+      for(let i=0;i<110&&start+i<audio.length;i++){
+        audio[start+i]+=(1-i/110)*0.7*Math.sin(2*Math.PI*1800*i/sampleRate);
+      }
+    }
+    return audio;
+  }
+  for(const tempo of [60,80,90,120,160]){
+    const result=music.estimateAudioTempo(clickTrack(tempo),sampleRate);
+    assert.ok(Math.abs(result.tempo-tempo)<=2,`expected ${tempo} BPM, got ${result.tempo}`);
+    assert.ok(result.confidence>=0.48,`expected usable confidence at ${tempo} BPM`);
+  }
+  const subdivided=music.estimateAudioTempo(clickTrack(120,8,2),sampleRate);
+  assert.ok(Math.abs(subdivided.tempo-120)<=2,`eighth-note pulses should not double the tempo (got ${subdivided.tempo})`);
+});
+
 test('snaps only near a sixteenth-note grid',()=>{
   const grid={tempo:120,beat:0.5,phase:0,confidence:0.95};
   const [near,far]=music.quantizeNoteEvents([
@@ -40,7 +61,7 @@ test('snaps only near a sixteenth-note grid',()=>{
     {midi:64,start:0.081,dur:0.43,amp:0.7},
   ],grid);
   assert.equal(near.start,0);
-  assert.equal(near.dur,0.5);
+  assert.equal(near.dur,0.458,'onset cleanup must not quantize or stretch the measured note-off');
   assert.equal(far.start,0.081);
 });
 
@@ -53,7 +74,25 @@ test('splits a bass note and treble chord into separate piano hands',()=>{
   ],0.5);
   assert.equal(result.find(n=>n.midi===48).hand,'L');
   for(const midi of [64,67,76]) assert.equal(result.find(n=>n.midi===midi).hand,'R');
+  const splitChord=music.assignHands([
+    {midi:43,start:0,dur:1.2,amp:0.8},
+    {midi:55,start:0.01,dur:0.45,amp:0.6},
+    {midi:60,start:0.015,dur:0.45,amp:0.7},
+    {midi:64,start:0.02,dur:0.45,amp:0.7},
+    {midi:67,start:0.025,dur:0.45,amp:0.6},
+  ],0.5);
+  assert.deepEqual(splitChord.filter(n=>n.hand==='L').map(n=>n.midi),[43,55]);
+  assert.deepEqual(splitChord.filter(n=>n.hand==='R').map(n=>n.midi),[60,64,67]);
   assert.ok(result.every(n=>n.finger===null),'do not invent fingering');
+});
+
+test('preserves imported MIDI hand/track assignments, even for a shared pitch',()=>{
+  const result=music.analyze([
+    {midi:60,start:0,dur:0.5,amp:0.7,hand:'L'},
+    {midi:60,start:0,dur:0.5,amp:0.7,hand:'R'},
+  ],1,120);
+  assert.equal(result.notes.length,2);
+  assert.deepEqual(result.notes.map(n=>n.hand),['L','R']);
 });
 
 test('finds D major and a D chord from a clean triad plus bass',()=>{
