@@ -14,6 +14,22 @@ const OVERLAP_HALF = Math.floor(OVERLAP_FRAMES / 2);
 const WINDOW_HOP = WINDOW - OVERLAP_FRAMES * HOP;
 const OUTPUT_NAMES = ['Identity_1', 'Identity_2', 'Identity'];
 let modelPromise;
+let cpuFallbackActive=false;
+
+function isWebGLShaderError(error){
+  const message=String(error?.message||error||'').toLowerCase();
+  return /shader|webgl|fragment|gl[_ ]error/.test(message);
+}
+
+async function switchToCpu(model){
+  try{model?.graph?.dispose();}catch{}
+  modelPromise=null;
+  await tf.setBackend('cpu');
+  await tf.ready();
+  if(tf.getBackend()!=='cpu') throw new Error('Backend CPU TensorFlow.js tidak tersedia.');
+  cpuFallbackActive=true;
+  return getModel();
+}
 
 async function getModel(){
   if(!modelPromise){
@@ -101,7 +117,7 @@ async function inferChunk(model, samples, onProgress){
 
 window.FyyAI = {
   async transcribe(samples, onProgress=()=>{}){
-    const model = await getModel();
+    let model = await getModel();
     const chunkSeconds = 44;
     const overlapSeconds = 2;
     const stepSeconds = chunkSeconds - overlapSeconds;
@@ -112,7 +128,15 @@ window.FyyAI = {
       const from = Math.floor(offset * SAMPLE_RATE);
       const to = Math.min(samples.length, Math.floor((offset + chunkSeconds) * SAMPLE_RATE));
       const segment = samples.subarray(from, to);
-      const raw = await inferChunk(model, segment, p=>onProgress((index+p)/chunks));
+      let raw;
+      try{
+        raw=await inferChunk(model,segment,p=>onProgress((index+p)/chunks));
+      }catch(error){
+        if(cpuFallbackActive||!isWebGLShaderError(error)) throw error;
+        onProgress(index/chunks,'WebGL gagal mengompilasi shader — beralih ke CPU, mohon tunggu…');
+        model=await switchToCpu(model);
+        raw=await inferChunk(model,segment,p=>onProgress((index+p)/chunks));
+      }
       const timed = noteFramesToTime(raw);
       const coreStart = index === 0 ? 0 : offset + overlapSeconds/2;
       const coreEnd = index === chunks-1 ? samples.length/SAMPLE_RATE : offset + chunkSeconds - overlapSeconds/2;

@@ -430,8 +430,8 @@ async function handleAudioFile(file){
       const tempoHint=audioBeat.confidence>=0.48&&Number.isFinite(audioBeat.tempo)?audioBeat:null;
       if(!window.FyyAI) throw new Error('AI belum termuat. Muat ulang halaman lalu coba lagi.');
       showProgress(true,0.16,'Memuat model AI Spotify…',1);
-      const raw=await window.FyyAI.transcribe(prepared.samples,p=>{
-        showProgress(true,0.16+p*0.58,`Transkripsi AI seluruh lagu… ${Math.round(p*100)}%`,1);
+      const raw=await window.FyyAI.transcribe(prepared.samples,(p,status)=>{
+        showProgress(true,0.16+p*0.58,status||`Transkripsi AI seluruh lagu… ${Math.round(p*100)}%`,1);
       });
       state.duration=duration;
       showProgress(true,0.78,'Logika musik Fyy: membersihkan dan merapikan not…',2);
